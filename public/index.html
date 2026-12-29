@@ -77,6 +77,9 @@
               <span class="save-dot" id="saveState" title="保存状态">已保存</span>
             </div>
             <div class="eb-right">
+              <button class="tb-btn on" id="btnEditorMode" type="button" title="切换实时预览 / 源码 (Ctrl+E)">
+                <span id="editorModeLabel">实时</span>
+              </button>
               <button class="tb-btn" id="btnTogglePreview" type="button" title="手机预览 (Ctrl+P)">
                 <svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
                 <span>预览</span>
@@ -94,7 +97,8 @@
 
           <div class="editor-split" id="editorSplit">
             <div class="md-scroll" id="mdScroll">
-              <div class="md-inner">
+              <div class="lp-editor" id="liveEditor"></div>
+              <div class="md-inner" id="sourceEditor" hidden>
                 <pre class="md-highlight" id="mdHighlight" aria-hidden="true"></pre>
                 <textarea
                   class="md-input"

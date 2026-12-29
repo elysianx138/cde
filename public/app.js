@@ -1,3 +1,4 @@
+import { createLiveEditor } from './live-editor.js';
 import {
   PLATFORMS,
   astToPlainText,
@@ -27,6 +28,7 @@ const state = {
   c7s: null,
   previewOpen: false,
   previewPlatform: localStorage.getItem('cde.previewPlatform') || 'wechat',
+  editorMode: localStorage.getItem('cde.editorMode') === 'source' ? 'source' : 'live',
   saveTimer: null,
   paletteItems: [],
   paletteIdx: 0,
@@ -535,6 +537,30 @@ async function loadC7s() {
   if (state.view === 'review') renderReview();
 }
 
+let liveEditor = null;
+
+function applyEditorMode({ focus = false } = {}) {
+  const isLive = state.editorMode === 'live';
+  $('liveEditor').hidden = !isLive;
+  $('sourceEditor').hidden = isLive;
+  $('btnEditorMode').classList.toggle('on', isLive);
+  $('editorModeLabel').textContent = isLive ? '实时' : '源码';
+  if (isLive && liveEditor) {
+    liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest });
+    if (focus) liveEditor.focusFirst();
+  } else {
+    syncEditorHighlight();
+    if (focus) $('editor').focus();
+  }
+}
+
+function toggleEditorMode(force) {
+  const next = typeof force === 'string' ? force : (state.editorMode === 'live' ? 'source' : 'live');
+  state.editorMode = next === 'source' ? 'source' : 'live';
+  localStorage.setItem('cde.editorMode', state.editorMode);
+  applyEditorMode({ focus: true });
+}
+
 async function openArticle(slug) {
   const resp = await fetch(`/api/articles/${encodeURIComponent(slug)}`);
   if (!resp.ok) { showToast('无法读取文章'); return; }
@@ -546,6 +572,9 @@ async function openArticle(slug) {
   $('editor').value = data.article.content || '';
   $('saveState').textContent = '已保存';
   $('saveState').classList.remove('dirty');
+  if (liveEditor) {
+    liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest });
+  }
   syncEditorHighlight();
   renderSheetList();
   if (state.view === 'profile') renderProfile();
@@ -641,6 +670,7 @@ function buildCommands() {
     { label: '切换到：我的', grp: '视图', key: '6', run: () => switchView('profile') },
     { label: '新建稿件', grp: '操作', key: '', run: createArticle },
     { label: '保存当前稿件', grp: '操作', key: 'Ctrl S', run: saveArticle },
+    { label: '切换实时预览 / 源码模式', grp: '操作', key: 'Ctrl E', run: () => { switchView('write'); toggleEditorMode(); } },
     { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
     { label: '收起 / 展开稿件列表', grp: '操作', key: 'Ctrl B', run: () => $('view-write').classList.toggle('collapsed') },
     { label: '打开 / 收起 AI 对话', grp: '操作', key: 'Ctrl J', run: () => toggleAi() },
@@ -708,6 +738,17 @@ function bindEvents() {
   $('btnNewArticle').addEventListener('click', createArticle);
   $('articleSearch').addEventListener('input', renderSheetList);
   $('btnToggleSheets').addEventListener('click', () => $('view-write').classList.toggle('collapsed'));
+  liveEditor = createLiveEditor($('liveEditor'), {
+    onChange(nextMd) {
+      $('editor').value = nextMd;
+      renderPreview();
+      updateStatusBar();
+      scheduleSave();
+    },
+  });
+  $('btnEditorMode').addEventListener('click', () => toggleEditorMode());
+  applyEditorMode();
+
   $('btnTogglePreview').addEventListener('click', () => togglePreview());
   document.querySelectorAll('.pv-tab[data-platform]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -723,8 +764,17 @@ function bindEvents() {
   $('btnRefreshReview').addEventListener('click', loadC7s);
   $('btnRefreshPlugins').addEventListener('click', loadPlugins);
 
-  $('mdScroll').addEventListener('click', (e) => {
-    if (e.target === $('mdScroll')) $('editor').focus();
+  $('mdScroll').addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target === $('mdScroll')) {
+      const rect = $('mdScroll').getBoundingClientRect();
+      if (e.clientX >= rect.left + $('mdScroll').clientWidth || e.clientY >= rect.top + $('mdScroll').clientHeight) return;
+    }
+    if (e.target === $('mdScroll') || e.target === $('liveEditor')) {
+      e.preventDefault();
+      if (state.editorMode === 'live') liveEditor?.focusEnd();
+      else $('editor').focus();
+    }
   });
   $('titleInput').addEventListener('input', () => { renderPreview(); updateStatusBar(); scheduleSave(); });
   $('editor').addEventListener('input', () => { syncEditorHighlight(); renderPreview(); updateStatusBar(); scheduleSave(); });
@@ -768,11 +818,12 @@ function bindEvents() {
 
   window.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
-    if (mod && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAi(); return; }
-    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveArticle(); return; }
-    if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); switchView('write'); togglePreview(); return; }
-    if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); $('view-write').classList.toggle('collapsed'); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAi(); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveArticle(); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); switchView('write'); toggleEditorMode(); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); switchView('write'); togglePreview(); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); $('view-write').classList.toggle('collapsed'); return; }
     if (e.key === 'Escape') {
       if (!$('newArticleMask').hidden) closeNewArticleModal();
       else if (!$('paletteMask').hidden) closePalette();

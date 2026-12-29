@@ -8,6 +8,12 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  blockKind,
+  joinBlocks,
+  renderLiveBlockHtml,
+  splitBlocks,
+} from '../public/live-editor.js';
+import {
   astToPlainText,
   countLocalImages,
   parseMarkdownAst,
@@ -115,10 +121,11 @@ test('package.json maintains zero external dependencies', () => {
   assert.ok(pkg.scripts?.test, 'package.json must define test script');
 });
 
-test('server.mjs, public/app.js, and public/publish.js pass syntax check', () => {
+test('server.mjs, public/app.js, public/publish.js, and public/live-editor.js pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
 });
 
 test('plugins/*.json satisfy plugin contract', () => {
@@ -324,6 +331,73 @@ test('publish.js parses semantic AST and normalizes output cleanly per platform'
   }
   const xHtml = renderXThreadPreviewHtml(thread);
   assert.ok(xHtml.includes("font-family:-apple-system") && !/font-family:[^"]*"PingFang/.test(xHtml), 'X preview style attribute must not break on font quotes');
+});
+
+test('live-editor.js splits blocks cleanly, preserves fenced code (~~~ / nested / multi-blank), and renders safe Live Preview HTML', () => {
+  const doc = [
+    '# 标题一',
+    '',
+    '第一段包含 **加粗**、`code` 与 [链接](https://example.com) 和 [危险](javascript:alert(1))。',
+    '',
+    '````md',
+    '```js',
+    'const a = 1;',
+    '',
+    '',
+    'const b = 2;',
+    '```',
+    '````',
+    '',
+    '~~~py',
+    'x = 1',
+    '',
+    'y = 2',
+    '~~~',
+    '',
+    '| 列A | 列B |',
+    '| --- | --- |',
+    '| 值1 | 值2 |',
+    '',
+    '> 引用 <script>x</script>',
+    '',
+    '【此处插入图片：图1】',
+  ].join('\n');
+
+  const blocks = splitBlocks(doc);
+  assert.equal(blocks.length, 7);
+  assert.equal(blockKind(blocks[0], { isFirst: true }), 'h1');
+  assert.equal(blockKind(blocks[1]), 'p');
+  assert.equal(blockKind(blocks[2]), 'code');
+  assert.ok(blocks[2].includes('\n\n\n'), 'consecutive blank lines inside 4-backtick nested code block must stay intact');
+  assert.equal(blockKind(blocks[3]), 'code');
+  assert.ok(blocks[3].includes('\n\n'), 'blank line inside ~~~ code block must stay intact');
+  assert.equal(blockKind(blocks[4]), 'table');
+  assert.equal(blockKind(blocks[5]), 'quote');
+  assert.equal(blockKind(blocks[6]), 'img');
+  assert.equal(joinBlocks(blocks), doc, 'round-trip joinBlocks(splitBlocks(doc)) must preserve consecutive blank lines inside fences');
+
+  const h1Html = renderLiveBlockHtml(blocks[0], { isFirst: true });
+  assert.ok(h1Html.includes('lp-h1') && !h1Html.includes('# '), 'inactive heading hides # marker');
+
+  // Mid-document raw <p> must NOT be promoted to <h1>
+  const midP = renderLiveBlockHtml('<p>中间标签</p>', { isFirst: false });
+  assert.ok(!midP.includes('lp-h1') && midP.includes('&lt;p&gt;'), 'non-first raw <p> must not turn into h1');
+
+  const pHtml = renderLiveBlockHtml(blocks[1]);
+  assert.ok(pHtml.includes('<strong>加粗</strong>') && !pHtml.includes('**'), 'inactive bold hides ** markers');
+  assert.ok(!pHtml.includes('javascript:'), 'Live Preview must strip javascript: URLs');
+
+  const qHtml = renderLiveBlockHtml(blocks[5]);
+  assert.ok(!qHtml.includes('<script>'), 'Live Preview must escape raw HTML');
+
+  const emptyPlaceholder = renderLiveBlockHtml('', { showPlaceholder: true });
+  assert.ok(emptyPlaceholder.includes('lp-placeholder'), 'empty document should show quiet placeholder');
+
+  const imgHtml = renderLiveBlockHtml(blocks[6], {
+    slug: 'demo',
+    manifest: { images: [{ placeholder: '【此处插入图片：图1】', file: 'pic.png', caption: '说明' }] },
+  });
+  assert.ok(imgHtml.includes('/api/articles/demo/asset/pic.png'), 'Live Preview renders real local image inline');
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {
