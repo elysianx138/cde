@@ -7,6 +7,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  astToPlainText,
+  countLocalImages,
+  parseMarkdownAst,
+  renderWechatHtml,
+  renderXThread,
+  renderXThreadPreviewHtml,
+  renderXhsCards,
+  renderXhsPreviewHtml,
+  xWeightedLength,
+} from '../public/publish.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VALID_SLOTS = new Set(['radar', 'style', 'agent', 'publish', 'analytics']);
@@ -23,9 +34,11 @@ function getFreePort() {
   });
 }
 
-function rawGet(port, rawPath) {
+function rawRequest(port, method, rawPath, body = null) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method: 'GET' }, (res) => {
+    const payload = body === null ? null : JSON.stringify(body);
+    const headers = payload === null ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) };
+    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({
@@ -35,8 +48,13 @@ function rawGet(port, rawPath) {
       }));
     });
     req.on('error', reject);
+    if (payload !== null) req.write(payload);
     req.end();
   });
+}
+
+function rawGet(port, rawPath) {
+  return rawRequest(port, 'GET', rawPath);
 }
 
 async function waitForHealth(port, timeoutMs = 4000) {
@@ -97,9 +115,10 @@ test('package.json maintains zero external dependencies', () => {
   assert.ok(pkg.scripts?.test, 'package.json must define test script');
 });
 
-test('server.mjs and public/app.js pass syntax check', () => {
+test('server.mjs, public/app.js, and public/publish.js pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
 });
 
 test('plugins/*.json satisfy plugin contract', () => {
@@ -182,10 +201,129 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const badEncoding = await rawGet(port, '/api/articles/%E0%A4%A');
     assert.equal(badEncoding.status, 400);
     assert.equal(JSON.parse(badEncoding.body).error, 'Invalid URL encoding');
+
+    const created = await rawRequest(port, 'POST', '/api/articles', { title: '新草稿' });
+    assert.equal(created.status, 201);
+    const createdSlug = JSON.parse(created.body).article.slug;
+
+    // Issue #9: duplicate title must allocate a unique slug instead of overwriting existing article
+    const dup = await rawRequest(port, 'POST', '/api/articles', { title: '新草稿' });
+    assert.equal(dup.status, 201);
+    const dupSlug = JSON.parse(dup.body).article.slug;
+    assert.notEqual(dupSlug, createdSlug, 'duplicate POST /api/articles must not overwrite existing slug');
+
+    const listed = await rawGet(port, '/api/articles');
+    const hit = JSON.parse(listed.body).articles.find((a) => a.slug === createdSlug);
+    assert.ok(hit, 'created article must appear in list');
+    assert.equal(hit.status, 'drafting', 'newly created articles must default to drafting status');
+
+    // Issue #9: PUT on a manifest-less draft must keep status as drafting (not flip to ready)
+    const putDemo = await rawRequest(port, 'PUT', '/api/articles/demo', { title: 'Demo Edited', content: '# Demo Edited\n' });
+    assert.equal(putDemo.status, 200);
+    const afterPut = await rawGet(port, '/api/articles');
+    const demoItem = JSON.parse(afterPut.body).articles.find((a) => a.slug === 'demo');
+    assert.equal(demoItem.status, 'drafting', 'saving manifest-less draft must stay drafting');
   } finally {
     child.kill();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('publish.js parses semantic AST and normalizes output cleanly per platform', () => {
+  const sample = [
+    '# 主标题',
+    '',
+    '这是 **2 * 3 = 6**、*斜体*、~~删除~~、`code`、[维基链接](https://en.wikipedia.org/wiki/Flow_(psychology)) 与 [危险链接](javascript:alert(1))。',
+    '',
+    '## 一级小节',
+    '### 二级小节',
+    '#### 四级标题',
+    '',
+    '> 一句引用文字 <script>alert(1)</script>',
+    '',
+    '- 列表一',
+    '- 列表二',
+    '',
+    '1. 步骤一',
+    '2. 步骤二',
+    '',
+    '| 列A | 列B |',
+    '| --- | --- |',
+    '| 值1 | 值2 |',
+    '',
+    '```js title="demo.js"',
+    'const x = 1;',
+    '```',
+    '',
+    '围栏之后的正常段落。',
+    '',
+    '【此处插入图片：图1】',
+    '',
+    '![本地图](/api/articles/demo/asset/inline.png)',
+    '',
+    '---',
+    '',
+    'Sentence one. Sentence two. Sentence three. '.repeat(12),
+    '',
+    '收尾段落。'.repeat(55),
+  ].join('\n');
+
+  const ast = parseMarkdownAst(sample);
+  const types = new Set(ast.map((b) => b.type));
+  for (const expected of ['heading', 'paragraph', 'blockquote', 'list', 'table', 'code', 'image_placeholder', 'image', 'hr']) {
+    assert.ok(types.has(expected), `AST missing block type ${expected}`);
+  }
+  // Issue #10: info-string fence must close cleanly so subsequent text stays paragraph (not inverted code)
+  assert.ok(ast.some((b) => b.type === 'code' && b.lang === 'js' && b.value === 'const x = 1;'));
+  assert.ok(ast.some((b) => b.type === 'paragraph' && astToPlainText([b]).includes('围栏之后的正常段落')));
+
+  const opts = {
+    slug: 'demo',
+    title: '主标题',
+    manifest: { images: [{ placeholder: '【此处插入图片：图1】', file: 'cover.png', caption: '配图' }] },
+  };
+  // Issue #11: counts both placeholder local images and Markdown /api/articles/ local images
+  assert.equal(countLocalImages(ast, opts), 2);
+
+  // Issue #8 & #10: valid uncorrupted style attribute, balanced-paren URL, bold with inner *
+  const wxPreview = renderWechatHtml(ast, { ...opts, forClipboard: false });
+  assert.match(wxPreview, /^<section style="font-family:[^"]*PingFang SC[^"]*;background:#ffffff;color:#2c2c2e;font-size:15px;/, 'root <section> style attribute must not be truncated by double quotes');
+  assert.ok(wxPreview.includes('https://en.wikipedia.org/wiki/Flow_(psychology)'), 'URL with balanced parens must stay intact');
+  assert.ok(wxPreview.includes('>2 * 3 = 6</strong>'), 'bold containing single * must parse cleanly');
+  assert.ok(wxPreview.includes('/api/articles/demo/asset/cover.png'), 'WeChat preview should resolve local image URL');
+  assert.ok(!wxPreview.includes('<script>'), 'raw HTML must be escaped');
+  assert.ok(!wxPreview.includes('javascript:'), 'javascript: URLs must be stripped');
+  assert.ok(!/<style\b/i.test(wxPreview), 'WeChat HTML must not rely on <style> tags');
+  assert.ok(!/\sclass=/i.test(wxPreview), 'WeChat HTML must use inline styles only');
+
+  const wxClip = renderWechatHtml(ast, { ...opts, forClipboard: true });
+  assert.ok(!wxClip.includes('/api/articles/demo/asset/'), 'clipboard HTML must not leak localhost asset URLs (placeholder or Markdown)');
+  assert.ok(wxClip.includes('cover.png') && wxClip.includes('inline.png'), 'clipboard HTML should remind user about all local images');
+
+  // Issue #8 & #10: XHS keeps consecutive headings, h4, table, splits long paragraphs, valid style attrs
+  const cards = renderXhsCards(ast, opts);
+  assert.ok(cards.length >= 3, 'expected cover + multiple paginated body XHS cards');
+  assert.equal(cards[0].type, 'cover');
+  assert.equal(cards[0].coverImg?.file, 'cover.png');
+  assert.equal(cards[cards.length - 1].index, cards.length);
+  const xhsHtml = renderXhsPreviewHtml(cards);
+  assert.ok(!/style="[^"]*""/.test(xhsHtml), 'XHS style attribute must not break on font quotes');
+  assert.ok(xhsHtml.includes('一级小节') && xhsHtml.includes('二级小节') && xhsHtml.includes('四级标题'), 'XHS must retain consecutive headings and h4');
+  assert.ok(xhsHtml.includes('值1'), 'XHS must retain table content');
+  assert.ok(astToPlainText(ast).includes('值1'), 'plain text fallback must retain table content');
+
+  // Issue #8 & #10: X Thread preserves English spaces, keeps table/code, valid style attrs, <= 280 weight
+  const thread = renderXThread(ast);
+  assert.ok(thread.length >= 2, 'long article should split into multiple X posts');
+  const joinedThread = thread.map((p) => p.text).join('\n');
+  assert.ok(joinedThread.includes('Sentence one. Sentence two.'), 'X Thread must preserve English sentence spaces');
+  assert.ok(joinedThread.includes('值1') && joinedThread.includes('const x = 1;'), 'X Thread must retain table and code content');
+  for (const post of thread) {
+    assert.ok(post.weight <= 280, `X post ${post.index} exceeds 280 weighted chars: ${post.weight}`);
+    assert.equal(post.weight, xWeightedLength(post.text));
+  }
+  const xHtml = renderXThreadPreviewHtml(thread);
+  assert.ok(xHtml.includes("font-family:-apple-system") && !/font-family:[^"]*"PingFang/.test(xHtml), 'X preview style attribute must not break on font quotes');
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {
