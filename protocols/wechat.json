@@ -1,0 +1,24 @@
+{
+  "id": "wechat",
+  "name": "微信公众号",
+  "group": "media",
+  "coseId": "wechat",
+  "format": "html",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": false,
+    "allowSection": true,
+    "allowFigure": true,
+    "styleMode": "inline-rich",
+    "linkMode": "footnote",
+    "tableMode": "keep",
+    "codeMode": "pre"
+  },
+  "quirks": [
+    "会剥离 <style> 与 class 选择器，必须使用全内联 style 属性",
+    "非认证/外部域名 <a> 链接不可直接点击，默认降级为文末参考脚注",
+    "本地图片无法直接随剪贴板上传，复制模式输出占位提醒"
+  ]
+}

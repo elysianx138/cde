@@ -1,0 +1,24 @@
+{
+  "id": "xiaohongshu",
+  "name": "小红书",
+  "group": "media",
+  "coseId": "xiaohongshu",
+  "format": "cards",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": true,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "none",
+    "linkMode": "plain",
+    "tableMode": "flatten",
+    "codeMode": "plain",
+    "maxCardChars": 210
+  },
+  "quirks": [
+    "3:4 卡片分页输出，超长段落自动切分防止卡片截断",
+    "不支持可点击外链与复杂 HTML 表格，统一降级为纯文本"
+  ]
+}

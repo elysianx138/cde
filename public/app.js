@@ -1,21 +1,13 @@
 import { createLiveEditor } from './live-editor.js';
-import {
-  PLATFORMS,
-  astToPlainText,
-  countLocalImages,
-  parseMarkdownAst,
-  renderWechatHtml,
-  renderXThread,
-  renderXThreadPreviewHtml,
-  renderXThreadText,
-  renderXhsCards,
-  renderXhsPreviewHtml,
-  renderXhsText,
-} from './publish.js';
+import { compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
+import { parseMarkdownAst } from './publish.js';
 
 const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'profile'];
 const HEAT_COLORS = ['#eff2f5', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
 const IMG_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>';
+
+const LEGACY_PLATFORM_ALIASES = { xhs: 'xiaohongshu' };
+const initialPlatform = localStorage.getItem('cde.previewPlatform') || 'wechat';
 
 const state = {
   view: 'write',
@@ -23,11 +15,14 @@ const state = {
   activeSlug: null,
   activeTitle: '',
   activeManifest: null,
+  isFixture: false,
+  assetBaseUrl: null,
   filter: 'all',
   plugins: [],
+  protocols: [],
   c7s: null,
   previewOpen: false,
-  previewPlatform: localStorage.getItem('cde.previewPlatform') || 'wechat',
+  previewPlatform: LEGACY_PLATFORM_ALIASES[initialPlatform] || initialPlatform,
   editorMode: localStorage.getItem('cde.editorMode') === 'source' ? 'source' : 'live',
   saveTimer: null,
   paletteItems: [],
@@ -109,39 +104,71 @@ function syncEditorHighlight() {
   $('editor').style.height = `${h}px`;
 }
 
+const PROTOCOL_GROUP_LABELS = { media: '媒体平台', blog: '技术博客', social: '社交平台' };
+const FALLBACK_PROTOCOL = {
+  id: 'wechat',
+  name: '微信公众号',
+  group: 'media',
+  format: 'html',
+  verified: false,
+  capabilities: { dropLeadingH1: false, allowSection: true, allowFigure: true, styleMode: 'inline-rich', linkMode: 'footnote', tableMode: 'keep', codeMode: 'pre' },
+};
+
+function getActiveProtocol() {
+  return state.protocols.find((p) => p.id === state.previewPlatform) || state.protocols[0] || FALLBACK_PROTOCOL;
+}
+
 function renderPreviewControls() {
-  if (!PLATFORMS.some((p) => p.id === state.previewPlatform)) {
-    state.previewPlatform = PLATFORMS[0].id;
+  const select = $('pvPlatform');
+  const list = state.protocols.length ? state.protocols : [FALLBACK_PROTOCOL];
+  if (!list.some((p) => p.id === state.previewPlatform)) {
+    state.previewPlatform = list[0].id;
   }
-  document.querySelectorAll('.pv-tab[data-platform]').forEach((btn) => {
-    const active = btn.dataset.platform === state.previewPlatform;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-  const meta = PLATFORMS.find((p) => p.id === state.previewPlatform) || PLATFORMS[0];
-  if ($('btnCopyPlatform')) $('btnCopyPlatform').textContent = meta.copyLabel;
+  if (select) {
+    const groups = new Map();
+    for (const p of list) {
+      const g = p.group || 'media';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(p);
+    }
+    select.innerHTML = [...groups.entries()].map(([g, items]) => `
+      <optgroup label="${esc(PROTOCOL_GROUP_LABELS[g] || g)}">
+        ${items.map((p) => `<option value="${esc(p.id)}" ${p.id === state.previewPlatform ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+      </optgroup>`).join('');
+  }
+  const active = getActiveProtocol();
+  const note = $('pvNote');
+  if (note) {
+    const text = formatProtocolSummary(active);
+    note.textContent = text;
+    note.title = Array.isArray(active.quirks) ? active.quirks.join('；') : text;
+    note.hidden = !text;
+  }
+  if ($('btnCopyPlatform')) {
+    const labelMap = { html: '复制排版', markdown: '复制 MD', cards: '复制卡片文案', thread: '复制 Thread' };
+    $('btnCopyPlatform').textContent = labelMap[active.format] || '复制适配';
+  }
+}
+
+function currentCompileOpts() {
+  return {
+    slug: state.activeSlug,
+    manifest: state.activeManifest,
+    assetBaseUrl: state.assetBaseUrl,
+    title: $('titleInput').value || state.activeTitle,
+  };
 }
 
 function renderPreview() {
   if (!state.previewOpen) return;
   const ast = parseMarkdownAst($('editor').value);
-  const opts = {
-    slug: state.activeSlug,
-    manifest: state.activeManifest,
-    title: $('titleInput').value || state.activeTitle,
-  };
+  const protocol = getActiveProtocol();
+  const compiled = compileForProtocol(ast, protocol, currentCompileOpts());
   const card = $('previewCard');
   card.classList.remove('xhs-mode', 'x-mode');
-
-  if (state.previewPlatform === 'xhs') {
-    card.classList.add('xhs-mode');
-    card.innerHTML = renderXhsPreviewHtml(renderXhsCards(ast, opts));
-  } else if (state.previewPlatform === 'x') {
-    card.classList.add('x-mode');
-    card.innerHTML = renderXThreadPreviewHtml(renderXThread(ast));
-  } else {
-    card.innerHTML = renderWechatHtml(ast, { ...opts, forClipboard: false });
-  }
+  if (compiled.format === 'cards') card.classList.add('xhs-mode');
+  else if (compiled.format === 'thread') card.classList.add('x-mode');
+  card.innerHTML = compiled.previewHtml;
 }
 
 async function copyRichHtml(html, plain) {
@@ -177,38 +204,63 @@ async function copyRichHtml(html, plain) {
   }
 }
 
+async function copyPlainText(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fallback below */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;left:-99999px;top:0;opacity:0;';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    ta.remove();
+  }
+}
+
 async function copyForCurrentPlatform() {
   const ast = parseMarkdownAst($('editor').value);
-  const opts = {
-    slug: state.activeSlug,
-    manifest: state.activeManifest,
-    title: $('titleInput').value || state.activeTitle,
-  };
+  const protocol = getActiveProtocol();
+  const compiled = compileForProtocol(ast, protocol, currentCompileOpts());
 
   try {
-    if (state.previewPlatform === 'xhs') {
-      await navigator.clipboard.writeText(renderXhsText(renderXhsCards(ast, opts)));
-      showToast('已复制小红书卡片文案');
+    if (compiled.copyHtml) {
+      const copied = await copyRichHtml(compiled.copyHtml, compiled.copyText);
+      if (!copied) {
+        showToast('复制失败');
+        return;
+      }
+      showToast(
+        compiled.localImages
+          ? `已复制${protocol.name}适配排版（含 ${compiled.localImages} 张本地图，请上传后替换）`
+          : `已复制${protocol.name}适配排版`,
+        2400,
+      );
       return;
     }
-    if (state.previewPlatform === 'x') {
-      await navigator.clipboard.writeText(renderXThreadText(renderXThread(ast)));
-      showToast('已复制 𝕏 Thread');
-      return;
-    }
-    const html = renderWechatHtml(ast, { ...opts, forClipboard: true });
-    const plain = astToPlainText(ast);
-    const copied = await copyRichHtml(html, plain);
-    if (!copied) {
-      showToast('复制失败');
-      return;
-    }
-    const localImgs = countLocalImages(ast, opts);
-    showToast(localImgs ? `已复制公众号排版（含 ${localImgs} 张本地图，请上传后替换）` : '已复制公众号富文本排版', 2400);
+    const copied = await copyPlainText(compiled.copyText);
+    showToast(copied ? `已复制${protocol.name}适配内容` : '复制失败');
   } catch {
     showToast('复制失败');
   }
 }
+
+const PLUGIN_SHORT_NAMES = {
+  trendradar: 'Radar',
+  'doocs-md': 'Doocs',
+  'doocs-cose': 'Cose',
+  'c7s-analytics': 'c7s',
+  'agent-gemini': 'Gemini',
+  'style-local': 'Style',
+};
 
 function updateStatusBar() {
   const raw = $('editor').value || '';
@@ -222,8 +274,8 @@ function updateStatusBar() {
   $('sbPlugins').innerHTML = state.plugins.map((p) => {
     const ok = p.status === 'online' || p.status === 'ready';
     const warn = p.status === 'standby';
-    const short = p.id === 'trendradar' ? 'Radar' : p.id === 'doocs-md' ? 'Doocs' : p.id === 'c7s-analytics' ? 'c7s' : p.id === 'agent-gemini' ? 'Gemini' : 'Style';
-    return `<button class="sb-plug" data-go-plugins="1" type="button"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${short}</button>`;
+    const short = PLUGIN_SHORT_NAMES[p.id] || p.name || p.id;
+    return `<button class="sb-plug" data-go-plugins="1" type="button"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${esc(short)}</button>`;
   }).join('');
   $('sbPlugins').querySelectorAll('[data-go-plugins]').forEach((b) => {
     b.addEventListener('click', () => switchView('plugins'));
@@ -526,9 +578,22 @@ async function loadArticles() {
   state.articles = data.articles || [];
   renderSheetList();
   if (state.view === 'profile') renderProfile();
-  if (!state.activeSlug && state.articles.length) {
+  if (!state.activeSlug && !state.isFixture && state.articles.length) {
     await openArticle(state.articles[0].slug);
   }
+}
+
+async function loadProtocols() {
+  try {
+    const resp = await fetch('/api/protocols');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.protocols = data.protocols || [];
+  } catch {
+    state.protocols = [];
+  }
+  renderPreviewControls();
+  renderPreview();
 }
 
 async function loadC7s() {
@@ -546,7 +611,7 @@ function applyEditorMode({ focus = false } = {}) {
   $('btnEditorMode').classList.toggle('on', isLive);
   $('editorModeLabel').textContent = isLive ? '实时' : '源码';
   if (isLive && liveEditor) {
-    liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest });
+    liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: state.assetBaseUrl });
     if (focus) liveEditor.focusFirst();
   } else {
     syncEditorHighlight();
@@ -561,19 +626,31 @@ function toggleEditorMode(force) {
   applyEditorMode({ focus: true });
 }
 
+async function flushPendingSave() {
+  if (!state.saveTimer) return;
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  if (!state.isFixture && state.activeSlug) {
+    await saveArticle();
+  }
+}
+
 async function openArticle(slug) {
+  await flushPendingSave();
   const resp = await fetch(`/api/articles/${encodeURIComponent(slug)}`);
   if (!resp.ok) { showToast('无法读取文章'); return; }
   const data = await resp.json();
   state.activeSlug = data.article.slug;
   state.activeTitle = data.article.title || '';
   state.activeManifest = data.article.manifest || null;
+  state.isFixture = false;
+  state.assetBaseUrl = null;
   $('titleInput').value = state.activeTitle;
   $('editor').value = data.article.content || '';
   $('saveState').textContent = '已保存';
   $('saveState').classList.remove('dirty');
   if (liveEditor) {
-    liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest });
+    liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
   }
   syncEditorHighlight();
   renderSheetList();
@@ -582,25 +659,77 @@ async function openArticle(slug) {
   updateStatusBar();
 }
 
-async function saveArticle() {
-  if (!state.activeSlug) return;
-  $('saveState').textContent = '保存中…';
-  const resp = await fetch(`/api/articles/${encodeURIComponent(state.activeSlug)}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: $('titleInput').value, content: $('editor').value }),
-  });
-  if (resp.ok) {
-    state.activeTitle = $('titleInput').value;
-    $('saveState').textContent = '已保存';
+async function openAcidTestFixture() {
+  await flushPendingSave();
+  try {
+    const resp = await fetch('/api/fixture/kitchen-sink');
+    if (!resp.ok) { showToast('无法加载基准测试稿'); return; }
+    const data = await resp.json();
+    state.activeSlug = null;
+    state.activeTitle = data.article.title || '';
+    state.activeManifest = data.article.manifest || null;
+    state.isFixture = true;
+    state.assetBaseUrl = data.article.assetBaseUrl || '/api/fixture/asset';
+    $('titleInput').value = state.activeTitle;
+    $('editor').value = data.article.content || '';
+    $('saveState').textContent = '基准样本（只读）';
     $('saveState').classList.remove('dirty');
-    await loadArticles();
-  } else {
-    $('saveState').textContent = '保存失败';
+    if (liveEditor) {
+      liveEditor.setValue($('editor').value, { slug: null, manifest: state.activeManifest, assetBaseUrl: state.assetBaseUrl });
+    }
+    syncEditorHighlight();
+    renderSheetList();
+    switchView('write');
+    togglePreview(true);
+    updateStatusBar();
+    showToast('已加载内置排版基准稿（只读，不写入你的稿件目录）', 2400);
+  } catch {
+    showToast('无法加载基准测试稿');
+  }
+}
+
+async function saveArticle() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  if (state.isFixture) {
+    $('saveState').textContent = '基准样本（只读）';
+    $('saveState').classList.remove('dirty');
+    return;
+  }
+  const targetSlug = state.activeSlug;
+  if (!targetSlug) return;
+  const targetTitle = $('titleInput').value;
+  const targetContent = $('editor').value;
+  $('saveState').textContent = '保存中…';
+  try {
+    const resp = await fetch(`/api/articles/${encodeURIComponent(targetSlug)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: targetTitle, content: targetContent }),
+    });
+    const stillActive = state.activeSlug === targetSlug && !state.isFixture;
+    if (resp.ok) {
+      if (stillActive) {
+        state.activeTitle = targetTitle;
+        $('saveState').textContent = '已保存';
+        $('saveState').classList.remove('dirty');
+      }
+      await loadArticles();
+    } else if (stillActive) {
+      $('saveState').textContent = '保存失败';
+    }
+  } catch {
+    if (state.activeSlug === targetSlug && !state.isFixture) {
+      $('saveState').textContent = '保存失败';
+    }
   }
 }
 
 function scheduleSave() {
+  if (state.isFixture) {
+    $('saveState').textContent = '基准样本（只读）';
+    return;
+  }
   $('saveState').textContent = '未保存';
   $('saveState').classList.add('dirty');
   clearTimeout(state.saveTimer);
@@ -672,6 +801,7 @@ function buildCommands() {
     { label: '保存当前稿件', grp: '操作', key: 'Ctrl S', run: saveArticle },
     { label: '切换实时预览 / 源码模式', grp: '操作', key: 'Ctrl E', run: () => { switchView('write'); toggleEditorMode(); } },
     { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
+    { label: '打开排版基准测试稿（Acid Test）', grp: '操作', key: '', run: openAcidTestFixture },
     { label: '收起 / 展开稿件列表', grp: '操作', key: 'Ctrl B', run: () => $('view-write').classList.toggle('collapsed') },
     { label: '打开 / 收起 AI 对话', grp: '操作', key: 'Ctrl J', run: () => toggleAi() },
     { label: '复制 Markdown', grp: '操作', key: '', run: () => $('btnCopyMd').click() },
@@ -750,14 +880,13 @@ function bindEvents() {
   applyEditorMode();
 
   $('btnTogglePreview').addEventListener('click', () => togglePreview());
-  document.querySelectorAll('.pv-tab[data-platform]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.previewPlatform = btn.dataset.platform;
-      localStorage.setItem('cde.previewPlatform', state.previewPlatform);
-      renderPreviewControls();
-      renderPreview();
-    });
+  $('pvPlatform').addEventListener('change', (e) => {
+    state.previewPlatform = e.target.value;
+    localStorage.setItem('cde.previewPlatform', state.previewPlatform);
+    renderPreviewControls();
+    renderPreview();
   });
+  $('btnAcidTest').addEventListener('click', openAcidTestFixture);
   $('btnCopyPlatform').addEventListener('click', copyForCurrentPlatform);
   renderPreviewControls();
   $('btnReloadRadar').addEventListener('click', loadPlugins);
@@ -780,8 +909,8 @@ function bindEvents() {
   $('editor').addEventListener('input', () => { syncEditorHighlight(); renderPreview(); updateStatusBar(); scheduleSave(); });
 
   $('btnCopyMd').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('editor').value); showToast('已复制 Markdown'); }
-    catch { showToast('复制失败'); }
+    const ok = await copyPlainText($('editor').value);
+    showToast(ok ? '已复制 Markdown' : '复制失败');
   });
   $('btnOpenDoocs').addEventListener('click', () => {
     const doocs = state.plugins.find((p) => p.id === 'doocs-md');
@@ -839,4 +968,4 @@ function bindEvents() {
 }
 
 bindEvents();
-Promise.all([loadPlugins(), loadArticles(), loadC7s()]);
+Promise.all([loadPlugins(), loadProtocols(), loadArticles(), loadC7s()]);

@@ -1,0 +1,23 @@
+{
+  "id": "x",
+  "name": "𝕏 Thread",
+  "group": "social",
+  "coseId": "twitter",
+  "format": "thread",
+  "delivery": ["clipboard"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": false,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "none",
+    "linkMode": "plain",
+    "tableMode": "flatten",
+    "codeMode": "plain",
+    "maxWeightedChars": 280
+  },
+  "quirks": [
+    "按 280 加权字符上限（中文=2，ASCII=1）自动切分并编号 1/N"
+  ]
+}

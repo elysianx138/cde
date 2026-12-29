@@ -8,6 +8,15 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  VALID_CODE_MODES,
+  VALID_LINK_MODES,
+  VALID_PROTOCOL_FORMATS,
+  VALID_STYLE_MODES,
+  VALID_TABLE_MODES,
+  checkProtocolConformance,
+  compileForProtocol,
+} from '../public/protocol-compiler.js';
+import {
   blockKind,
   joinBlocks,
   renderLiveBlockHtml,
@@ -16,6 +25,7 @@ import {
 import {
   astToPlainText,
   countLocalImages,
+  isLocalAssetUrl,
   parseMarkdownAst,
   renderWechatHtml,
   renderXThread,
@@ -121,10 +131,11 @@ test('package.json maintains zero external dependencies', () => {
   assert.ok(pkg.scripts?.test, 'package.json must define test script');
 });
 
-test('server.mjs, public/app.js, public/publish.js, and public/live-editor.js pass syntax check', () => {
+test('server.mjs, public/app.js, public/publish.js, public/protocol-compiler.js, and public/live-editor.js pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'protocol-compiler.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
 });
 
@@ -230,6 +241,31 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const afterPut = await rawGet(port, '/api/articles');
     const demoItem = JSON.parse(afterPut.body).articles.find((a) => a.slug === 'demo');
     assert.equal(demoItem.status, 'drafting', 'saving manifest-less draft must stay drafting');
+
+    // Declarative protocol registry & built-in Acid Test fixture endpoints
+    const protos = await rawGet(port, '/api/protocols');
+    assert.equal(protos.status, 200);
+    const protoList = JSON.parse(protos.body).protocols;
+    assert.ok(protoList.length >= 10, 'expected at least 10 platform protocols');
+    assert.equal(protoList[0].id, 'wechat', 'wechat should be first default protocol');
+
+    const fixResp = await rawGet(port, '/api/fixture/kitchen-sink');
+    assert.equal(fixResp.status, 200);
+    const fixArticle = JSON.parse(fixResp.body).article;
+    assert.equal(fixArticle.isFixture, true);
+    assert.ok(fixArticle.content.includes('Acid Test'));
+
+    const fixSvg = await rawGet(port, '/api/fixture/asset/sample-cover.svg');
+    assert.equal(fixSvg.status, 200);
+    assert.equal(fixSvg.headers['content-type'], 'image/svg+xml');
+    assert.equal(fixSvg.headers['x-content-type-options'], 'nosniff');
+    assert.equal(fixSvg.headers['content-security-policy'], "sandbox; default-src 'none'");
+
+    const fixMdForbidden = await rawGet(port, '/api/fixture/asset/kitchen-sink.md');
+    assert.equal(fixMdForbidden.status, 403);
+
+    const fixTraverse = await rawGet(port, '/api/fixture/asset/..%2Fserver.mjs');
+    assert.equal(fixTraverse.status, 404);
   } finally {
     child.kill();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -398,6 +434,89 @@ test('live-editor.js splits blocks cleanly, preserves fenced code (~~~ / nested 
     manifest: { images: [{ placeholder: '【此处插入图片：图1】', file: 'pic.png', caption: '说明' }] },
   });
   assert.ok(imgHtml.includes('/api/articles/demo/asset/pic.png'), 'Live Preview renders real local image inline');
+});
+
+test('protocols/*.json satisfy schema and pass Acid Test conformance suite across all platforms', () => {
+  const dir = path.join(ROOT, 'protocols');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  assert.ok(files.length >= 10, 'expected at least 10 declarative platform protocols');
+
+  const md = fs.readFileSync(path.join(ROOT, 'fixtures', 'kitchen-sink.md'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'article.json'), 'utf8'));
+  const ast = parseMarkdownAst(md);
+  // Match real browser fixture state: slug is null, assetBaseUrl serves /api/fixture/asset
+  const opts = {
+    slug: null,
+    title: manifest.title,
+    manifest,
+    assetBaseUrl: '/api/fixture/asset',
+  };
+
+  const ids = new Set();
+  for (const file of files) {
+    const proto = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    assert.equal(typeof proto.id, 'string', `${file}: missing id`);
+    assert.ok(!ids.has(proto.id), `${file}: duplicate protocol id ${proto.id}`);
+    ids.add(proto.id);
+    assert.equal(typeof proto.name, 'string', `${file}: missing name`);
+    assert.ok(VALID_PROTOCOL_FORMATS.has(proto.format), `${file}: invalid format ${proto.format}`);
+    assert.ok(Array.isArray(proto.delivery) && proto.delivery.length > 0, `${file}: missing delivery`);
+    assert.equal(typeof proto.verified, 'boolean', `${file}: verified must be boolean`);
+    assert.match(String(proto.verifiedAt || ''), /^\d{4}-\d{2}-\d{2}$/, `${file}: invalid verifiedAt`);
+    const caps = proto.capabilities || {};
+    assert.ok(VALID_STYLE_MODES.has(caps.styleMode), `${file}: invalid styleMode ${caps.styleMode}`);
+    assert.ok(VALID_LINK_MODES.has(caps.linkMode), `${file}: invalid linkMode ${caps.linkMode}`);
+    assert.ok(VALID_TABLE_MODES.has(caps.tableMode), `${file}: invalid tableMode ${caps.tableMode}`);
+    assert.ok(VALID_CODE_MODES.has(caps.codeMode), `${file}: invalid codeMode ${caps.codeMode}`);
+
+    const compiled = compileForProtocol(ast, proto, opts);
+    const check = checkProtocolConformance(compiled, proto);
+    assert.equal(check.ok, true, `${file} failed conformance: ${check.violations.join('; ')}`);
+    assert.ok(compiled.localImages >= 1, `${file}: expected local fixture image detection`);
+    if (proto.id === 'xiaohongshu') {
+      assert.equal(compiled.cards[0].coverImg?.url, '/api/fixture/asset/sample-cover.svg', 'XHS fixture cover must resolve via assetBaseUrl');
+    }
+  }
+
+  // Regression tests for compileMarkdown security, custom capabilities, loopback IPv6/case, and fenced # comments
+  assert.equal(isLocalAssetUrl('http://[::1]:8820/api/articles/a/asset/b.png'), true);
+  assert.equal(isLocalAssetUrl('/API/articles/a/asset/b.png'), true);
+
+  const hostileAst = parseMarkdownAst([
+    '# 标题',
+    '',
+    '> 引用中的 [坏链接](javascript:alert(1)) 与 ![坏图](javascript:alert(2)) 与 ![本地](http://[::1]:8820/api/articles/a/asset/p.png)',
+    '',
+    '正文里的 [外链](https://example.com) 与 ![xss](javascript:alert(3))。',
+    '',
+    '```python',
+    '# python comment inside fence should not fail dropLeadingH1',
+    'print(1)',
+    '```',
+  ].join('\n'));
+
+  const mdFootnoteProto = {
+    id: 'test-md',
+    name: 'Test MD',
+    format: 'markdown',
+    capabilities: { dropLeadingH1: true, linkMode: 'footnote', tableMode: 'keep', codeMode: 'fenced' },
+  };
+  const compiledMd = compileForProtocol(hostileAst, mdFootnoteProto, {});
+  const mdCheck = checkProtocolConformance(compiledMd, mdFootnoteProto);
+  assert.equal(mdCheck.ok, true, `markdown conformance failed: ${mdCheck.violations.join('; ')}`);
+  assert.ok(compiledMd.copyText.includes('参考链接') && compiledMd.copyText.includes('https://example.com'), 'markdown footnote mode must emit reference list');
+  assert.ok(!compiledMd.copyText.includes('javascript:'), 'markdown must not leak javascript: from blockquote or inline image');
+
+  const shortThreadProto = {
+    id: 'test-short-thread',
+    name: 'Short Thread',
+    format: 'thread',
+    capabilities: { dropLeadingH1: true, maxWeightedChars: 120 },
+  };
+  const compiledThread = compileForProtocol(ast, shortThreadProto, opts);
+  const threadCheck = checkProtocolConformance(compiledThread, shortThreadProto);
+  assert.equal(threadCheck.ok, true, `custom thread maxWeightedChars failed: ${threadCheck.violations.join('; ')}`);
+  assert.ok(!compiledThread.posts[0].text.includes('CDE 跨平台排版基准测试稿'), 'thread must honor dropLeadingH1');
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {

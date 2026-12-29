@@ -686,29 +686,24 @@ kbd {
   gap: 8px;
   flex-shrink: 0;
 }
-.pv-tabs {
+.pv-select {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--chrome);
+  color: var(--t1);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  max-width: 170px;
+}
+.pv-select:focus { border-color: var(--accent); background: var(--surface); }
+.pv-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  background: var(--chrome);
-  padding: 2px;
-  border-radius: 6px;
-}
-.pv-tab {
-  border: none;
-  background: transparent;
-  color: var(--t3);
-  font-size: 11.5px;
-  font-weight: 500;
-  padding: 3px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.pv-tab.active {
-  background: var(--surface);
-  color: var(--t1);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  gap: 6px;
 }
 .pv-copy {
   height: 24px;
@@ -723,6 +718,24 @@ kbd {
   white-space: nowrap;
 }
 .pv-copy:hover { background: var(--hover); }
+.pv-ghost {
+  border-color: transparent;
+  color: var(--t3);
+  background: transparent;
+}
+.pv-ghost:hover { color: var(--t1); background: var(--hover); }
+
+.pv-note {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--t3);
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-alt);
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .pv-stage {
   flex: 1;

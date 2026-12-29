@@ -1,0 +1,22 @@
+{
+  "id": "csdn",
+  "name": "CSDN",
+  "group": "blog",
+  "coseId": "csdn",
+  "format": "markdown",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": true,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "none",
+    "linkMode": "keep",
+    "tableMode": "keep",
+    "codeMode": "fenced"
+  },
+  "quirks": [
+    "原生支持标准 Markdown，正文默认去重首个 H1 以免与标题框重复"
+  ]
+}

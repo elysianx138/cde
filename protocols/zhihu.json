@@ -1,0 +1,23 @@
+{
+  "id": "zhihu",
+  "name": "知乎",
+  "group": "media",
+  "coseId": "zhihu",
+  "format": "html",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": true,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "minimal",
+    "linkMode": "keep",
+    "tableMode": "keep",
+    "codeMode": "pre"
+  },
+  "quirks": [
+    "Draft.js 编辑器有独立标题框，正文需去重首个 H1",
+    "不保留 <section> 外壳和自定义装饰 CSS，适合干净语义 HTML（h2/h3/blockquote/pre/table/a）"
+  ]
+}
