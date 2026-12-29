@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CDE">
+  <!-- Matte Obsidian Frame -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#09090b"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="25.25" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+
+  <!-- Geometric Stacked Aperture C (Zero clichés, pure precision geometry) -->
+  <!-- Outer top bar -->
+  <path d="M98 30 H48 C34.7 30 24 40.7 24 54 V74 C24 87.3 34.7 98 48 98 H98" fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="square" stroke-linejoin="miter"/>
+
+  <!-- Inner stepped editorial / IDE bracket (negative space rhythm) -->
+  <path d="M98 50 H52 C47.6 50 44 53.6 44 58 V70 C44 74.4 47.6 78 52 78 H98" fill="none" stroke="#3f3f46" stroke-width="6" stroke-linecap="square"/>
+
+  <!-- Single Razor Accent Bar (the active cursor / pulse) -->
+  <rect x="86" y="57" width="12" height="14" fill="#0a84ff"/>
+</svg>
