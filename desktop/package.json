@@ -29,6 +29,8 @@
       "preload.cjs",
       "publisher.mjs",
       "publisher-core.mjs",
+      "updater.mjs",
+      "updater-core.mjs",
       "package.json",
       "build/icon.png"
     ],

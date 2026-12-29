@@ -8,6 +8,16 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  compareSemver,
+  evaluateRelease,
+  isAllowedDownloadUrl,
+  isSafeReleasePageUrl,
+  parseSemver,
+  parseSha256Digest,
+  sanitizeInstallerFilename,
+  selectReleaseAsset,
+} from '../desktop/updater-core.mjs';
+import {
   DESKTOP_PARTITION,
   buildEditorCheckScript,
   buildFillTitleScript,
@@ -160,6 +170,8 @@ test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher-core.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'updater-core.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'updater.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'preload.cjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'main.mjs')]);
 });
@@ -843,11 +855,79 @@ test('desktop/publisher-core.mjs validates all 9 domestic protocols and generate
   assert.doesNotThrow(() => new Function(`return ${buildFillTitleScript(hostileTitle, wechatCfg.titleSelectors)}`));
   assert.doesNotThrow(() => new Function(`return ${buildFocusBodyScript(map.get('juejin').desktop.bodySelectors, map.get('juejin').desktop.titleSelectors, { directMarkdown: '# Hi\n`code`' })}`));
 
-  // Packaging guard: desktop/package.json must ship preload + publisher modules
+  // Packaging guard: desktop/package.json must ship preload + publisher + updater modules
   const deskPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'));
-  for (const required of ['main.mjs', 'preload.cjs', 'publisher.mjs', 'publisher-core.mjs']) {
+  for (const required of ['main.mjs', 'preload.cjs', 'publisher.mjs', 'publisher-core.mjs', 'updater.mjs', 'updater-core.mjs']) {
     assert.ok(deskPkg.build.files.includes(required), `desktop/package.json build.files missing ${required}`);
   }
+});
+
+test('desktop/updater-core.mjs validates SemVer, GitHub download allowlist, SHA-256 digests, and OS asset selection', () => {
+  // 1. SemVer parsing & ordering
+  assert.equal(parseSemver('v0.2.1')?.version, '0.2.1');
+  assert.equal(parseSemver('not-a-version'), null);
+  assert.equal(compareSemver('v0.10.0', 'v0.2.0'), 1);
+  assert.equal(compareSemver('0.2.0', 'v0.2.0'), 0);
+  assert.equal(compareSemver('0.2.0-beta.1', '0.2.0'), -1);
+
+  // 2. Host, repo path, port/creds & release page allowlist
+  assert.equal(isAllowedDownloadUrl('https://github.com/elysianx138/cde/releases/download/v0.3.0/CDE-0.3.0-win-x64-Setup.exe'), true);
+  assert.equal(isAllowedDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset/123'), true);
+  assert.equal(isAllowedDownloadUrl('https://github.com/other/repo/releases/download/v0.3.0/evil.exe'), false, 'github.com download must be pinned to repo');
+  assert.equal(isAllowedDownloadUrl('https://github.com:8443/elysianx138/cde/releases/download/v0.3.0/a.exe'), false, 'non-default port must be rejected');
+  assert.equal(isAllowedDownloadUrl('https://user:pass@github.com/elysianx138/cde/releases/download/v0.3.0/a.exe'), false, 'embedded credentials must be rejected');
+  assert.equal(isAllowedDownloadUrl('http://github.com/elysianx138/cde/releases/download/v0.3.0/a.exe'), false);
+  assert.equal(isAllowedDownloadUrl('https://evilgithub.com/a.exe'), false);
+  assert.equal(isAllowedDownloadUrl('https://127.0.0.1:8820/a.exe'), false);
+  assert.equal(isSafeReleasePageUrl('https://github.com/elysianx138/cde/releases/tag/v0.3.0'), true);
+  assert.equal(isSafeReleasePageUrl('https://github.com/other/repo/releases/tag/v0.3.0'), false);
+
+  // 3. Filename & digest validation
+  assert.equal(sanitizeInstallerFilename('CDE-0.3.0-win-x64-Setup.exe'), 'CDE-0.3.0-win-x64-Setup.exe');
+  assert.equal(sanitizeInstallerFilename('CDE-0.3.0-mac-arm64.dmg'), 'CDE-0.3.0-mac-arm64.dmg');
+  assert.equal(sanitizeInstallerFilename('../evil.exe'), null);
+  assert.equal(sanitizeInstallerFilename('payload.ps1'), null);
+  assert.equal(sanitizeInstallerFilename('bad name.exe'), null);
+  const sampleDigest = `sha256:${'a'.repeat(64)}`;
+  assert.equal(parseSha256Digest(sampleDigest), 'a'.repeat(64));
+  assert.equal(parseSha256Digest('sha256:short'), null);
+
+  // 4. Asset selection & release evaluation
+  const assets = [
+    { name: 'CDE-0.3.0-win-x64-Setup.exe', browser_download_url: 'https://github.com/elysianx138/cde/releases/download/v0.3.0/CDE-0.3.0-win-x64-Setup.exe', size: 85000000, digest: sampleDigest },
+    { name: 'CDE-0.3.0-win-x64-Portable.exe', browser_download_url: 'https://github.com/elysianx138/cde/releases/download/v0.3.0/CDE-0.3.0-win-x64-Portable.exe', size: 84000000, digest: sampleDigest },
+    { name: 'CDE-0.3.0-mac-arm64.dmg', browser_download_url: 'https://github.com/elysianx138/cde/releases/download/v0.3.0/CDE-0.3.0-mac-arm64.dmg', size: 105000000, digest: sampleDigest },
+    { name: 'CDE-0.3.0-win-x64-Setup.exe', browser_download_url: 'https://evil.example/malware.exe', size: 100 },
+  ];
+  assert.equal(selectReleaseAsset(assets, { platform: 'win32', isPortable: false })?.kind, 'setup');
+  assert.equal(selectReleaseAsset(assets, { platform: 'win32', isPortable: true })?.kind, 'portable');
+  assert.equal(selectReleaseAsset(assets, { platform: 'darwin', arch: 'arm64' })?.kind, 'dmg');
+  assert.equal(selectReleaseAsset([assets[3]], { platform: 'win32' }), null, 'untrusted download host must be rejected');
+
+  const releaseJson = {
+    tag_name: 'v0.3.0',
+    html_url: 'https://github.com/elysianx138/cde/releases/tag/v0.3.0',
+    draft: false,
+    prerelease: false,
+    body: '## Highlights\n- Built-in updater',
+    published_at: '2026-12-30T00:00:00Z',
+    assets,
+  };
+  const evNew = evaluateRelease(releaseJson, '0.2.0', { platform: 'win32', isPortable: false });
+  assert.equal(evNew.hasUpdate, true);
+  assert.equal(evNew.latestVersion, '0.3.0');
+  assert.equal(evNew.asset?.sha256, 'a'.repeat(64));
+
+  const evSame = evaluateRelease(releaseJson, '0.3.0', { platform: 'win32' });
+  assert.equal(evSame.hasUpdate, false);
+
+  const evFromBeta = evaluateRelease(releaseJson, '0.3.0-beta.1', { platform: 'win32' });
+  assert.equal(evFromBeta.hasUpdate, true, 'prerelease build must detect stable release as an update');
+
+  const evDraft = evaluateRelease({ ...releaseJson, draft: true }, '0.2.0', { platform: 'win32' });
+  assert.equal(evDraft.hasUpdate, false, 'draft release must be ignored');
+  const evPre = evaluateRelease({ ...releaseJson, prerelease: true }, '0.2.0', { platform: 'win32' });
+  assert.equal(evPre.hasUpdate, false, 'prerelease must be ignored');
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {
