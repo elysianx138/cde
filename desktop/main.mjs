@@ -15,11 +15,16 @@ const KERNEL_ROOT = app.isPackaged
 const SERVER_ENTRY = path.join(KERNEL_ROOT, 'server.mjs');
 const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
+const MAX_STDERR_CHARS = 8192;
 
 let mainWindow = null;
 let kernelProc = null;
 let kernelPort = null;
 let currentWorkspace = null;
+let isQuitting = false;
+let startingPromise = null;
+let switchSeq = 0;
+const expectedStops = new WeakSet();
 
 function readConfig() {
   try {
@@ -76,31 +81,74 @@ function pingHealth(port) {
   });
 }
 
-async function waitForKernel(port, timeoutMs = 10000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await pingHealth(port)) return;
-    await new Promise((r) => setTimeout(r, 80));
+function stopProcess(proc) {
+  if (!proc) return;
+  expectedStops.add(proc);
+  try {
+    proc.kill();
+  } catch {
+    // Ignore already-exited process.
   }
-  throw new Error(`CDE kernel failed to start on 127.0.0.1:${port}`);
 }
 
 function stopKernel() {
-  if (!kernelProc) return;
-  try {
-    kernelProc.kill();
-  } catch {
-    // Ignore already-exited kernel process.
-  }
+  stopProcess(kernelProc);
   kernelProc = null;
 }
 
-async function startKernel(workspaceRoot) {
-  stopKernel();
-  currentWorkspace = workspaceRoot;
-  const port = await getFreePort();
-  kernelPort = port;
+function waitForKernel(port, proc, getStderr, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const deadline = Date.now() + timeoutMs;
 
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      proc.removeListener('exit', onExit);
+      proc.removeListener('error', onError);
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const onExit = (code) => {
+      const detail = getStderr().trim();
+      finish(new Error(detail || `CDE 内核提前退出（code ${code ?? 'unknown'}）`));
+    };
+
+    const onError = (err) => {
+      finish(new Error(`无法启动 CDE 内核：${err.message}`));
+    };
+
+    proc.once('exit', onExit);
+    proc.once('error', onError);
+
+    const poll = async () => {
+      while (!settled) {
+        if (await pingHealth(port)) {
+          finish(null);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          stopProcess(proc);
+          const detail = getStderr().trim();
+          finish(new Error(detail || `CDE 内核启动超时（127.0.0.1:${port}）`));
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    };
+
+    poll();
+  });
+}
+
+function appendStderr(current, chunk) {
+  const combined = current + chunk.toString('utf8');
+  return combined.length > MAX_STDERR_CHARS ? combined.slice(-MAX_STDERR_CHARS) : combined;
+}
+
+async function startKernel(workspaceRoot, shouldCommit = () => true) {
+  const port = await getFreePort();
   const proc = spawn(process.execPath, [SERVER_ENTRY], {
     env: {
       ...process.env,
@@ -109,45 +157,121 @@ async function startKernel(workspaceRoot) {
       CDE_PORT: String(port),
       CDE_WORKSPACE: workspaceRoot,
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
-  kernelProc = proc;
 
   let stderrBuf = '';
   proc.stderr?.on('data', (chunk) => {
-    stderrBuf += chunk.toString('utf8');
+    stderrBuf = appendStderr(stderrBuf, chunk);
   });
+
+  try {
+    await waitForKernel(port, proc, () => stderrBuf);
+  } catch (err) {
+    stopProcess(proc);
+    throw err;
+  }
+
+  if (isQuitting || !shouldCommit()) {
+    stopProcess(proc);
+    return null;
+  }
+
+  // Only swap live references and stop the previous kernel once the new one is healthy.
+  const prevProc = kernelProc;
+  kernelProc = proc;
+  kernelPort = port;
+  currentWorkspace = workspaceRoot;
+  stopProcess(prevProc);
+
   proc.once('exit', (code) => {
-    if (kernelProc === proc) kernelProc = null;
-    if (code && code !== 0 && !app.isQuitting) {
+    if (kernelProc === proc) {
+      kernelProc = null;
+      kernelPort = null;
+    }
+    if (!expectedStops.has(proc) && !isQuitting && code && code !== 0) {
       dialog.showErrorBox('CDE 内核异常退出', stderrBuf.trim() || `Exit code: ${code}`);
     }
   });
 
-  await waitForKernel(port);
   return `http://127.0.0.1:${port}`;
 }
 
+function ensureKernelStarted(workspaceRoot) {
+  if (!startingPromise) {
+    const target = workspaceRoot || currentWorkspace || resolveInitialWorkspace();
+    startingPromise = startKernel(target).finally(() => {
+      startingPromise = null;
+    });
+  }
+  return startingPromise;
+}
+
+function isSameKernelOrigin(rawUrl) {
+  if (!kernelPort) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.origin === `http://127.0.0.1:${kernelPort}`;
+  } catch {
+    return false;
+  }
+}
+
+function openExternalIfHttp(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      shell.openExternal(parsed.href).catch(() => {});
+    }
+  } catch {
+    // Ignore malformed URLs safely.
+  }
+}
+
 async function chooseWorkspace() {
-  const res = await dialog.showOpenDialog(mainWindow, {
-    title: '选择 CDE 稿件工作区（包含 articles/ 的目录）',
-    defaultPath: currentWorkspace || app.getPath('documents'),
-    properties: ['openDirectory', 'createDirectory'],
-  });
-  if (res.canceled || !res.filePaths.length) return;
-  const next = res.filePaths[0];
-  writeConfig({ ...readConfig(), workspaceRoot: next });
-  const url = await startKernel(next);
-  mainWindow?.loadURL(url);
+  const seq = ++switchSeq;
+  try {
+    const opts = {
+      title: '选择 CDE 稿件工作区（包含 articles/ 的目录）',
+      defaultPath: currentWorkspace || app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts);
+    if (seq !== switchSeq || res.canceled || !res.filePaths.length) return;
+    const next = res.filePaths[0];
+    const url = await startKernel(next, () => seq === switchSeq);
+    if (!url || seq !== switchSeq || isQuitting) return;
+    writeConfig({ ...readConfig(), workspaceRoot: next });
+    if (mainWindow) {
+      mainWindow.loadURL(url);
+    } else {
+      createWindow(url);
+    }
+  } catch (err) {
+    if (!isQuitting && seq === switchSeq) {
+      dialog.showErrorBox('切换工作区失败', err instanceof Error ? err.message : String(err));
+    }
+  }
+}
+
+async function openWorkspaceFolder() {
+  if (!currentWorkspace) return;
+  const errMsg = await shell.openPath(currentWorkspace);
+  if (errMsg) {
+    dialog.showErrorBox('无法打开工作区目录', errMsg);
+  }
 }
 
 function buildMenu() {
   const template = [
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     {
       label: '文件',
       submenu: [
-        { label: '选择稿件工作区…', accelerator: 'CmdOrCtrl+O', click: () => chooseWorkspace() },
-        { label: '打开工作区目录', click: () => currentWorkspace && shell.openPath(currentWorkspace) },
+        { label: '选择稿件工作区…', accelerator: 'CmdOrCtrl+O', click: () => { chooseWorkspace(); } },
+        { label: '打开工作区目录', click: () => { openWorkspaceFolder(); } },
         { type: 'separator' },
         { role: 'quit', label: '退出 CDE' },
       ],
@@ -200,12 +324,17 @@ function createWindow(url) {
   });
 
   win.webContents.setWindowOpenHandler(({ url: target }) => {
-    const allowedOrigin = `http://127.0.0.1:${kernelPort}`;
-    if (!target.startsWith(allowedOrigin) && /^https?:\/\//i.test(target)) {
-      shell.openExternal(target);
-      return { action: 'deny' };
+    if (!isSameKernelOrigin(target)) {
+      openExternalIfHttp(target);
     }
-    return { action: 'allow' };
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, target) => {
+    if (!isSameKernelOrigin(target)) {
+      event.preventDefault();
+      openExternalIfHttp(target);
+    }
   });
 
   win.on('closed', () => {
@@ -229,17 +358,19 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     buildMenu();
     try {
-      const workspace = resolveInitialWorkspace();
-      const url = await startKernel(workspace);
+      const url = await ensureKernelStarted(resolveInitialWorkspace());
+      if (!url || isQuitting) return;
       createWindow(url);
     } catch (err) {
-      dialog.showErrorBox('CDE 启动失败', err instanceof Error ? err.message : String(err));
+      if (!isQuitting) {
+        dialog.showErrorBox('CDE 启动失败', err instanceof Error ? err.message : String(err));
+      }
       app.quit();
     }
   });
 
   app.on('before-quit', () => {
-    app.isQuitting = true;
+    isQuitting = true;
     stopKernel();
   });
 
@@ -250,9 +381,18 @@ if (!gotLock) {
   });
 
   app.on('activate', async () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      const url = kernelPort ? `http://127.0.0.1:${kernelPort}` : await startKernel(resolveInitialWorkspace());
-      createWindow(url);
+    if (BrowserWindow.getAllWindows().length > 0) return;
+    try {
+      const healthy = kernelProc && kernelPort && (await pingHealth(kernelPort));
+      const url = healthy ? `http://127.0.0.1:${kernelPort}` : await ensureKernelStarted();
+      if (!url || isQuitting) return;
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow(url);
+      }
+    } catch (err) {
+      if (!isQuitting) {
+        dialog.showErrorBox('CDE 启动失败', err instanceof Error ? err.message : String(err));
+      }
     }
   });
 }

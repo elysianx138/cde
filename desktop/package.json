@@ -65,6 +65,9 @@
     "mac": {
       "icon": "build/icon.png",
       "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
       "target": [
         "dmg"
       ],
