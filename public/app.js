@@ -142,6 +142,39 @@ function renderPreview() {
   }
 }
 
+async function copyRichHtml(html, plain) {
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
+        }),
+      ]);
+      return true;
+    } catch {
+      // Fall through to offscreen DOM rich-text selection copy.
+    }
+  }
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-99999px;top:0;opacity:0;pointer-events:none;user-select:text;';
+  host.innerHTML = html;
+  document.body.appendChild(host);
+  const sel = window.getSelection();
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    sel?.removeAllRanges();
+    host.remove();
+  }
+}
+
 async function copyForCurrentPlatform() {
   const ast = parseMarkdownAst($('editor').value);
   const opts = {
@@ -163,15 +196,10 @@ async function copyForCurrentPlatform() {
     }
     const html = renderWechatHtml(ast, { ...opts, forClipboard: true });
     const plain = astToPlainText(ast);
-    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          'text/html': new Blob([html], { type: 'text/html' }),
-          'text/plain': new Blob([plain], { type: 'text/plain' }),
-        }),
-      ]);
-    } else {
-      await navigator.clipboard.writeText(html);
+    const copied = await copyRichHtml(html, plain);
+    if (!copied) {
+      showToast('复制失败');
+      return;
     }
     const localImgs = countLocalImages(ast, opts);
     showToast(localImgs ? `已复制公众号排版（含 ${localImgs} 张本地图，请上传后替换）` : '已复制公众号富文本排版', 2400);
@@ -698,7 +726,7 @@ function bindEvents() {
   $('mdScroll').addEventListener('click', (e) => {
     if (e.target === $('mdScroll')) $('editor').focus();
   });
-  $('titleInput').addEventListener('input', () => { updateStatusBar(); scheduleSave(); });
+  $('titleInput').addEventListener('input', () => { renderPreview(); updateStatusBar(); scheduleSave(); });
   $('editor').addEventListener('input', () => { syncEditorHighlight(); renderPreview(); updateStatusBar(); scheduleSave(); });
 
   $('btnCopyMd').addEventListener('click', async () => {

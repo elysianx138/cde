@@ -18,7 +18,7 @@ export const DEFAULT_STYLE = {
   border: 'rgba(0, 0, 0, 0.1)',
   codeBg: '#f5f5f7',
   codeText: '#1d1d1f',
-  font: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+  font: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
   fontSize: 15,
   lineHeight: 1.82,
   radius: 8,
@@ -48,15 +48,19 @@ export function sanitizeUrl(raw) {
   return '';
 }
 
+export function isLocalAssetUrl(url) {
+  return String(url || '').trim().startsWith('/api/articles/');
+}
+
 export function assetUrl(slug, file) {
   return `/api/articles/${encodeURIComponent(slug)}/asset/${encodeURIComponent(file)}`;
 }
 
-/* Parse inline Markdown into typed AST nodes (safe against nested raw HTML) */
+/* Parse inline Markdown into typed AST nodes (supports balanced parens in URLs & inner * in **bold**) */
 export function parseInline(raw) {
   const text = String(raw || '');
   const nodes = [];
-  const re = /!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|~~([^~]+)~~|\*([^*\s][^*]*?)\*/g;
+  const re = /!\[([^\]]*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)|\[([^\]]+)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)|`([^`]+)`|\*\*((?:[^*]|\*(?!\*))+)\*\*|~~([^~]+)~~|\*([^*\s][^*]*?)\*/g;
   let last = 0;
   let m;
   while ((m = re.exec(text)) !== null) {
@@ -94,6 +98,12 @@ function inlineToPlain(nodes) {
   }).join('');
 }
 
+function tableToPlain(block) {
+  const head = block.headers.map((c) => inlineToPlain(c)).join(' | ');
+  const rows = block.rows.map((r) => r.map((c) => inlineToPlain(c)).join(' | '));
+  return [head, ...rows].filter(Boolean).join('\n');
+}
+
 function splitTableRow(line) {
   return line
     .trim()
@@ -125,13 +135,17 @@ export function parseMarkdownAst(rawMd) {
       continue;
     }
 
-    // Fenced code block
-    const fence = t.match(/^```([\w.+-]*)\s*$/);
+    // Fenced code block (supports info strings with attributes/spaces/symbols, e.g. ```js title="a" or ```c#)
+    const fence = t.match(/^(`{3,}|~{3,})([^\n]*)$/);
     if (fence) {
-      const lang = fence[1] || '';
+      const marker = fence[1];
+      const fenceChar = marker[0];
+      const fenceLen = marker.length;
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      const lang = (fence[2] || '').trim().split(/\s+/)[0] || '';
       const codeLines = [];
       i += 1;
-      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+      while (i < lines.length && !closeRe.test(lines[i].trim())) {
         codeLines.push(lines[i]);
         i += 1;
       }
@@ -154,8 +168,8 @@ export function parseMarkdownAst(rawMd) {
       continue;
     }
 
-    // Standalone image line
-    const soloImg = t.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    // Standalone image line (supports balanced 1-level parens in URL)
+    const soloImg = t.match(/^!\[([^\]]*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)$/);
     if (soloImg) {
       blocks.push({ type: 'image', alt: soloImg[1], url: soloImg[2] });
       i += 1;
@@ -216,7 +230,7 @@ export function parseMarkdownAst(rawMd) {
       if (!cur) break;
       if (
         pLines.length > 0 && (
-          /^```/.test(cur) ||
+          /^(`{3,}|~{3,})/.test(cur) ||
           /^#{1,6}\s+/.test(cur) ||
           /^>\s?/.test(cur) ||
           /^(-{3,}|\*{3,}|_{3,})$/.test(cur) ||
@@ -245,18 +259,46 @@ function resolveLocalImage(placeholder, opts = {}) {
   };
 }
 
+function countInlineLocalImages(nodes) {
+  let n = 0;
+  for (const node of nodes || []) {
+    if (node.type === 'image' && isLocalAssetUrl(sanitizeUrl(node.url))) n += 1;
+    else if (node.children) n += countInlineLocalImages(node.children);
+  }
+  return n;
+}
+
 export function countLocalImages(ast, opts = {}) {
   let n = 0;
   for (const b of ast) {
     if (b.type === 'image_placeholder' && resolveLocalImage(b.placeholder, opts)) {
       n += 1;
+    } else if (b.type === 'image' && isLocalAssetUrl(sanitizeUrl(b.url))) {
+      n += 1;
+    } else if (b.children) {
+      n += countInlineLocalImages(b.children);
+    } else if (b.type === 'list') {
+      for (const it of b.items) n += countInlineLocalImages(it);
+    } else if (b.type === 'table') {
+      for (const c of b.headers) n += countInlineLocalImages(c);
+      for (const r of b.rows) for (const c of r) n += countInlineLocalImages(c);
     }
   }
   return n;
 }
 
+function localImageFileLabel(url) {
+  const parts = String(url || '').split('/');
+  const raw = parts[parts.length - 1] || url;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /* Render inline AST nodes with inline CSS */
-function renderInlineWechat(nodes, t) {
+function renderInlineWechat(nodes, t, forClipboard = false) {
   return nodes.map((n) => {
     switch (n.type) {
       case 'text':
@@ -264,11 +306,11 @@ function renderInlineWechat(nodes, t) {
       case 'code':
         return `<code style="font-family:Menlo,Consolas,monospace;font-size:0.9em;padding:2px 5px;border-radius:4px;background:${t.codeBg};color:${t.accent};">${esc(n.value)}</code>`;
       case 'bold':
-        return `<strong style="font-weight:600;color:${t.heading};">${renderInlineWechat(n.children, t)}</strong>`;
+        return `<strong style="font-weight:600;color:${t.heading};">${renderInlineWechat(n.children, t, forClipboard)}</strong>`;
       case 'italic':
-        return `<em style="font-style:italic;">${renderInlineWechat(n.children, t)}</em>`;
+        return `<em style="font-style:italic;">${renderInlineWechat(n.children, t, forClipboard)}</em>`;
       case 'strike':
-        return `<del style="text-decoration:line-through;color:${t.muted};">${renderInlineWechat(n.children, t)}</del>`;
+        return `<del style="text-decoration:line-through;color:${t.muted};">${renderInlineWechat(n.children, t, forClipboard)}</del>`;
       case 'link': {
         const href = sanitizeUrl(n.url);
         if (!href) return esc(n.text);
@@ -277,6 +319,10 @@ function renderInlineWechat(nodes, t) {
       case 'image': {
         const src = sanitizeUrl(n.url);
         if (!src) return esc(n.alt || '');
+        if (forClipboard && isLocalAssetUrl(src)) {
+          const label = localImageFileLabel(src);
+          return `<span style="display:inline-block;padding:2px 8px;border:1px dashed ${t.border};border-radius:4px;background:${t.accentSoft};color:${t.muted};font-size:12px;">[本地图片：${esc(label)}${n.alt ? ` · ${esc(n.alt)}` : ''} — 请上传后替换]</span>`;
+        }
         return `<img src="${esc(src)}" alt="${esc(n.alt)}" style="max-width:100%;border-radius:${t.radius}px;display:block;margin:14px auto;" />`;
       }
       default:
@@ -288,13 +334,14 @@ function renderInlineWechat(nodes, t) {
 /* 1. WeChat Official Account Emitter — 100% inline CSS, copy-paste safe */
 export function renderWechatHtml(ast, opts = {}) {
   const t = DEFAULT_STYLE;
+  const safeFont = t.font.replaceAll('"', "'");
   const forClipboard = Boolean(opts.forClipboard);
   const parts = [];
 
   for (const b of ast) {
     switch (b.type) {
       case 'heading': {
-        const inner = renderInlineWechat(b.children, t);
+        const inner = renderInlineWechat(b.children, t, forClipboard);
         if (b.level === 1) {
           parts.push(`<h1 style="font-size:20px;font-weight:700;line-height:1.45;text-align:center;color:${t.heading};margin:4px 0 18px;letter-spacing:-0.01em;">${inner}</h1>`);
         } else if (b.level === 2) {
@@ -309,10 +356,10 @@ export function renderWechatHtml(ast, opts = {}) {
         break;
       }
       case 'paragraph':
-        parts.push(`<p style="font-size:${t.fontSize}px;line-height:${t.lineHeight};color:${t.text};margin:0 0 15px;letter-spacing:0.01em;word-break:break-word;">${renderInlineWechat(b.children, t)}</p>`);
+        parts.push(`<p style="font-size:${t.fontSize}px;line-height:${t.lineHeight};color:${t.text};margin:0 0 15px;letter-spacing:0.01em;word-break:break-word;">${renderInlineWechat(b.children, t, forClipboard)}</p>`);
         break;
       case 'blockquote':
-        parts.push(`<blockquote style="margin:16px 0;padding:12px 16px;border-left:3px solid ${t.accent};background:${t.accentSoft};color:${t.text};font-size:${t.fontSize - 0.5}px;line-height:1.75;border-radius:0 ${t.radius}px ${t.radius}px 0;">${renderInlineWechat(b.children, t)}</blockquote>`);
+        parts.push(`<blockquote style="margin:16px 0;padding:12px 16px;border-left:3px solid ${t.accent};background:${t.accentSoft};color:${t.text};font-size:${t.fontSize - 0.5}px;line-height:1.75;border-radius:0 ${t.radius}px ${t.radius}px 0;">${renderInlineWechat(b.children, t, forClipboard)}</blockquote>`);
         break;
       case 'code':
         parts.push(`<pre style="margin:16px 0;padding:14px 16px;background:${t.codeBg};color:${t.codeText};border-radius:${t.radius}px;font-family:Menlo,Consolas,'SFMono-Regular',monospace;font-size:12.5px;line-height:1.6;overflow-x:auto;white-space:pre-wrap;word-break:break-word;"><code>${esc(b.value)}</code></pre>`);
@@ -320,17 +367,17 @@ export function renderWechatHtml(ast, opts = {}) {
       case 'list': {
         const tag = b.ordered ? 'ol' : 'ul';
         const itemsHtml = b.items
-          .map((it) => `<li style="margin:0 0 6px;font-size:${t.fontSize}px;line-height:${t.lineHeight};color:${t.text};">${renderInlineWechat(it, t)}</li>`)
+          .map((it) => `<li style="margin:0 0 6px;font-size:${t.fontSize}px;line-height:${t.lineHeight};color:${t.text};">${renderInlineWechat(it, t, forClipboard)}</li>`)
           .join('');
         parts.push(`<${tag} style="margin:0 0 16px;padding-left:22px;color:${t.text};">${itemsHtml}</${tag}>`);
         break;
       }
       case 'table': {
         const ths = b.headers
-          .map((c) => `<th style="border:1px solid ${t.border};background:${t.accentSoft};color:${t.heading};padding:7px 10px;text-align:left;font-weight:600;font-size:13px;">${renderInlineWechat(c, t)}</th>`)
+          .map((c) => `<th style="border:1px solid ${t.border};background:${t.accentSoft};color:${t.heading};padding:7px 10px;text-align:left;font-weight:600;font-size:13px;">${renderInlineWechat(c, t, forClipboard)}</th>`)
           .join('');
         const trs = b.rows
-          .map((r) => `<tr>${r.map((c) => `<td style="border:1px solid ${t.border};color:${t.text};padding:7px 10px;font-size:13px;line-height:1.55;">${renderInlineWechat(c, t)}</td>`).join('')}</tr>`)
+          .map((r) => `<tr>${r.map((c) => `<td style="border:1px solid ${t.border};color:${t.text};padding:7px 10px;font-size:13px;line-height:1.55;">${renderInlineWechat(c, t, forClipboard)}</td>`).join('')}</tr>`)
           .join('');
         parts.push(`<table style="width:100%;border-collapse:collapse;margin:16px 0;"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`);
         break;
@@ -341,6 +388,11 @@ export function renderWechatHtml(ast, opts = {}) {
       case 'image': {
         const src = sanitizeUrl(b.url);
         if (!src) break;
+        if (forClipboard && isLocalAssetUrl(src)) {
+          const label = localImageFileLabel(src);
+          parts.push(`<p style="margin:14px 0;padding:12px;border:1px dashed ${t.border};border-radius:${t.radius}px;background:${t.accentSoft};color:${t.muted};font-size:12px;text-align:center;">[本地图片：${esc(label)}${b.alt ? ` · ${esc(b.alt)}` : ''} — 请上传后替换]</p>`);
+          break;
+        }
         parts.push(`<figure style="margin:16px 0;text-align:center;"><img src="${esc(src)}" alt="${esc(b.alt)}" style="max-width:100%;border-radius:${t.radius}px;display:block;margin:0 auto;" />${b.alt ? `<figcaption style="font-size:12px;color:${t.muted};margin-top:6px;">${esc(b.alt)}</figcaption>` : ''}</figure>`);
         break;
       }
@@ -360,13 +412,14 @@ export function renderWechatHtml(ast, opts = {}) {
     }
   }
 
-  return `<section style="font-family:${t.font};background:${t.bg};color:${t.text};font-size:${t.fontSize}px;line-height:${t.lineHeight};padding:2px 0;">${parts.join('')}</section>`;
+  return `<section style="font-family:${safeFont};background:${t.bg};color:${t.text};font-size:${t.fontSize}px;line-height:${t.lineHeight};padding:2px 0;">${parts.join('')}</section>`;
 }
 
 export function astToPlainText(ast) {
   return ast.map((b) => {
     if (b.type === 'heading' || b.type === 'paragraph' || b.type === 'blockquote') return inlineToPlain(b.children);
     if (b.type === 'list') return b.items.map((it, idx) => `${b.ordered ? `${idx + 1}.` : '·'} ${inlineToPlain(it)}`).join('\n');
+    if (b.type === 'table') return tableToPlain(b);
     if (b.type === 'code') return b.value;
     if (b.type === 'hr') return '---';
     if (b.type === 'image_placeholder') return b.placeholder;
@@ -374,8 +427,42 @@ export function astToPlainText(ast) {
   }).filter(Boolean).join('\n\n');
 }
 
+function splitLongTextByChars(text, maxChars) {
+  if (text.length <= maxChars) return [text];
+  const sentences = text.split(/(?<=[。！？；\n])|(?<=[.!?])\s+/);
+  const out = [];
+  let buf = '';
+  const joinPieces = (a, b) => {
+    if (!a) return b;
+    const needsSpace = /[A-Za-z0-9.!?]$/.test(a) && /^[A-Za-z0-9]/.test(b);
+    return needsSpace ? `${a} ${b}` : `${a}${b}`;
+  };
+  for (const s of sentences) {
+    if (!s) continue;
+    const candidate = joinPieces(buf, s);
+    if (candidate.length <= maxChars) {
+      buf = candidate;
+      continue;
+    }
+    if (buf) out.push(buf.trim());
+    if (s.length <= maxChars) {
+      buf = s;
+    } else {
+      let idx = 0;
+      while (idx < s.length) {
+        out.push(s.slice(idx, idx + maxChars).trim());
+        idx += maxChars;
+      }
+      buf = '';
+    }
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
 /* 2. Xiaohongshu 3:4 Card Emitter */
 export function renderXhsCards(ast, opts = {}) {
+  const MAX_CARD_CHARS = 210;
   const cards = [];
   let coverTitle = opts.title || '未命名笔记';
   const bodyBlocks = [];
@@ -410,10 +497,26 @@ export function renderXhsCards(ast, opts = {}) {
       flush();
       continue;
     }
-    if (b.type === 'heading' && b.level <= 3) {
-      if (current.items.length) flush();
-      current.heading = inlineToPlain(b.children);
-      current.weight += 24;
+    if (b.type === 'heading') {
+      const headingText = inlineToPlain(b.children);
+      if (b.level <= 3) {
+        if (current.items.length) {
+          flush();
+          current.heading = headingText;
+          current.weight += 24;
+        } else if (current.heading) {
+          // Consecutive headings (e.g. ## followed by ###): keep parent heading as card title, demote subheading to item
+          current.items.push({ type: 'subheading', text: headingText });
+          current.weight += headingText.length + 12;
+        } else {
+          current.heading = headingText;
+          current.weight += 24;
+        }
+      } else {
+        if (current.weight + headingText.length > MAX_CARD_CHARS && current.items.length) flush();
+        current.items.push({ type: 'subheading', text: headingText });
+        current.weight += headingText.length + 10;
+      }
       continue;
     }
     let text = '';
@@ -421,6 +524,8 @@ export function renderXhsCards(ast, opts = {}) {
       text = inlineToPlain(b.children);
     } else if (b.type === 'list') {
       text = b.items.map((it) => `• ${inlineToPlain(it)}`).join('\n');
+    } else if (b.type === 'table') {
+      text = tableToPlain(b);
     } else if (b.type === 'code') {
       text = b.value;
     } else {
@@ -428,11 +533,14 @@ export function renderXhsCards(ast, opts = {}) {
     }
     if (!text) continue;
 
-    if (current.weight + text.length > 210 && current.items.length) {
-      flush();
+    const pieces = splitLongTextByChars(text, MAX_CARD_CHARS);
+    for (const piece of pieces) {
+      if (current.weight + piece.length > MAX_CARD_CHARS && current.items.length) {
+        flush();
+      }
+      current.items.push({ type: b.type, text: piece });
+      current.weight += piece.length;
     }
-    current.items.push({ type: b.type, text });
-    current.weight += text.length;
   }
   flush();
 
@@ -441,11 +549,12 @@ export function renderXhsCards(ast, opts = {}) {
 
 export function renderXhsPreviewHtml(cards) {
   const t = DEFAULT_STYLE;
+  const safeFont = t.font.replaceAll('"', "'");
   return cards.map((c) => {
     const pager = `<span class="xhs-pager" style="color:${t.muted};">${c.index} / ${c.total}</span>`;
     if (c.type === 'cover') {
       return `
-        <article class="xhs-card xhs-cover" style="background:${t.bg};border-color:${t.border};font-family:${t.font};">
+        <article class="xhs-card xhs-cover" style="background:${t.bg};border-color:${t.border};font-family:${safeFont};">
           <div class="xhs-cover-bar" style="background:${t.accent};"></div>
           ${c.coverImg?.url ? `<div class="xhs-cover-img"><img src="${esc(c.coverImg.url)}" alt="" /></div>` : ''}
           <div class="xhs-cover-body">
@@ -456,6 +565,9 @@ export function renderXhsPreviewHtml(cards) {
         </article>`;
     }
     const itemsHtml = c.items.map((it) => {
+      if (it.type === 'subheading') {
+        return `<p style="color:${t.heading};font-weight:600;">${esc(it.text)}</p>`;
+      }
       if (it.type === 'blockquote') {
         return `<blockquote style="border-left:3px solid ${t.accent};background:${t.accentSoft};color:${t.text};">${esc(it.text)}</blockquote>`;
       }
@@ -465,7 +577,7 @@ export function renderXhsPreviewHtml(cards) {
       return `<p style="color:${t.text};white-space:pre-line;">${esc(it.text)}</p>`;
     }).join('');
     return `
-      <article class="xhs-card" style="background:${t.bg};border-color:${t.border};font-family:${t.font};">
+      <article class="xhs-card" style="background:${t.bg};border-color:${t.border};font-family:${safeFont};">
         ${c.heading ? `<h4 style="color:${t.heading};border-left:3px solid ${t.accent};padding-left:8px;">${esc(c.heading)}</h4>` : ''}
         <div class="xhs-body">${itemsHtml}</div>
         <div class="xhs-foot">${pager}</div>
@@ -492,13 +604,19 @@ export function xWeightedLength(text) {
   return len;
 }
 
+function joinSentencePieces(a, b) {
+  if (!a) return b;
+  const needsSpace = /[A-Za-z0-9.!?;:,]$/.test(a) && /^[A-Za-z0-9"'(]/.test(b);
+  return needsSpace ? `${a} ${b}` : `${a}${b}`;
+}
+
 function splitLongTextForX(text, maxWeight) {
   const parts = [];
-  const sentences = text.split(/(?<=[。！？；\n.!?])\s*/);
+  const sentences = text.split(/(?<=[。！？；\n])|(?<=[.!?])\s+/);
   let buf = '';
   for (const s of sentences) {
     if (!s) continue;
-    const candidate = buf ? `${buf}${s}` : s;
+    const candidate = joinSentencePieces(buf, s);
     if (xWeightedLength(candidate) <= maxWeight) {
       buf = candidate;
       continue;
@@ -533,6 +651,12 @@ export function renderXThread(ast) {
       if (txt) chunks.push(txt);
     } else if (b.type === 'list') {
       const txt = b.items.map((it, idx) => `${b.ordered ? `${idx + 1}.` : '·'} ${inlineToPlain(it)}`).join('\n');
+      if (txt) chunks.push(txt);
+    } else if (b.type === 'table') {
+      const txt = tableToPlain(b).trim();
+      if (txt) chunks.push(txt);
+    } else if (b.type === 'code') {
+      const txt = String(b.value || '').trim();
       if (txt) chunks.push(txt);
     }
   }
@@ -570,11 +694,12 @@ export function renderXThread(ast) {
 
 export function renderXThreadPreviewHtml(posts) {
   const t = DEFAULT_STYLE;
+  const safeFont = t.font.replaceAll('"', "'");
   if (!posts.length) {
     return '<div class="empty-line" style="padding:24px;text-align:center;">输入正文后自动切分为 𝕏 Thread。</div>';
   }
   return posts.map((p, i) => `
-    <article class="x-post" style="background:${t.bg};border-color:${t.border};font-family:${t.font};">
+    <article class="x-post" style="background:${t.bg};border-color:${t.border};font-family:${safeFont};">
       ${i > 0 ? `<span class="x-line" style="background:${t.border};" aria-hidden="true"></span>` : ''}
       <div class="x-post-head">
         <span class="x-post-idx" style="color:${t.accent};">${p.index} / ${p.total}</span>

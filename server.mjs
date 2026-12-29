@@ -260,8 +260,8 @@ function saveArticle(slug, content, title, initialStatus = null) {
   if (title && typeof title === 'string' && title.trim()) {
     const nextManifest = manifest && typeof manifest === 'object' ? { ...manifest } : { markdown: mdName, images: [] };
     nextManifest.title = title.trim();
-    if (!manifest && initialStatus) {
-      nextManifest.status = initialStatus;
+    if (!manifest) {
+      nextManifest.status = initialStatus || 'drafting';
     }
     fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + '\n', 'utf8');
     manifest = nextManifest;
@@ -325,6 +325,18 @@ function sanitizeSlug(raw) {
   return cleaned || `untitled-${Date.now()}`;
 }
 
+function resolveUniqueSlug(baseSlug) {
+  const firstDir = safeJoin(ARTICLES_DIR, baseSlug);
+  if (firstDir && !fs.existsSync(firstDir)) return baseSlug;
+  for (let n = 2; n < 1000; n++) {
+    const suffix = `-${n}`;
+    const candidate = `${baseSlug.slice(0, 80 - suffix.length)}${suffix}`;
+    const dir = safeJoin(ARTICLES_DIR, candidate);
+    if (dir && !fs.existsSync(dir)) return candidate;
+  }
+  return `${baseSlug.slice(0, 64)}-${Date.now()}`;
+}
+
 function serveStatic(reqPath, res) {
   const rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
   const full = safeJoin(PUBLIC_DIR, rel);
@@ -362,7 +374,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/articles') {
       const payload = JSON.parse((await readBody(req)) || '{}');
-      const slug = sanitizeSlug(payload.title || payload.slug);
+      const slug = resolveUniqueSlug(sanitizeSlug(payload.title || payload.slug));
       const title = String(payload.title || slug).trim();
       const initial = `# ${title}\n\n在这里开始写作，或点击右侧 **✦** 与 Gemini / Antigravity 讨论选题与结构。\n`;
       const saved = saveArticle(slug, initial, title, 'drafting');
