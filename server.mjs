@@ -368,9 +368,14 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/articles/')) {
       const rest = pathname.slice('/api/articles/'.length);
-      const parts = rest.split('/').map((p) => decodeURIComponent(p));
+      let parts;
+      try {
+        parts = rest.split('/').map((p) => decodeURIComponent(p));
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid URL encoding' });
+      }
       const slug = parts[0];
-      if (!slug || slug.includes('..') || slug.includes('/') || slug.includes('\\')) {
+      if (!slug || slug === '.' || slug.includes('..') || slug.includes('/') || slug.includes('\\')) {
         return sendJson(res, 400, { error: 'Invalid slug' });
       }
       // Serve safe local article images: GET /api/articles/:slug/asset/:file
@@ -387,10 +392,15 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(403);
           return res.end('Forbidden');
         }
-        res.writeHead(200, {
+        const headers = {
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
           'Cache-Control': 'max-age=300',
-        });
+          'X-Content-Type-Options': 'nosniff',
+        };
+        if (ext === '.svg') {
+          headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+        }
+        res.writeHead(200, headers);
         return fs.createReadStream(filePath).pipe(res);
       }
       if (req.method === 'GET') {

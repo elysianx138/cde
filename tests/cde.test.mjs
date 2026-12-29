@@ -1,0 +1,195 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const VALID_SLOTS = new Set(['radar', 'style', 'agent', 'publish', 'analytics']);
+const VALID_TRANSPORTS = new Set(['mcp', 'local-cli', 'local-http', 'filesystem']);
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+  });
+}
+
+function rawGet(port, rawPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method: 'GET' }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function waitForHealth(port, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await rawGet(port, '/api/health');
+      if (res.status === 200) return res;
+    } catch {
+      // retry until listening
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`server did not start on port ${port} within ${timeoutMs}ms`);
+}
+
+function assertWellFormedSvg(xml, rel) {
+  const cleaned = xml
+    .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim();
+  assert.ok(cleaned.startsWith('<svg') && cleaned.endsWith('</svg>'), `${rel} must be a complete SVG element`);
+  assert.ok(!/<script\b/i.test(cleaned), `${rel} must not contain script tags`);
+  assert.ok(!/\son[a-z]+\s*=/i.test(cleaned), `${rel} must not contain inline event handlers`);
+
+  const stack = [];
+  let rootCount = 0;
+  const tagRe = /<(\/)?([a-zA-Z][\w:.-]*)(?:\s[^<>]*?)?(\/)?>/g;
+  let match;
+  let lastIndex = 0;
+  while ((match = tagRe.exec(cleaned)) !== null) {
+    const between = cleaned.slice(lastIndex, match.index);
+    assert.ok(!/[<>]/.test(between), `${rel} has malformed angle bracket near index ${lastIndex}`);
+    lastIndex = tagRe.lastIndex;
+
+    const [, isClose, name, isSelfClosing] = match;
+    if (isClose) {
+      const open = stack.pop();
+      assert.equal(open, name, `${rel} mismatched closing tag </${name}> (expected </${open || 'EOF'}>)`);
+    } else if (!isSelfClosing) {
+      if (stack.length === 0) rootCount += 1;
+      stack.push(name);
+    } else if (stack.length === 0) {
+      rootCount += 1;
+    }
+  }
+  assert.ok(!/[<>]/.test(cleaned.slice(lastIndex)), `${rel} has trailing unclosed angle bracket`);
+  assert.equal(stack.length, 0, `${rel} has unclosed tags: ${stack.join(', ')}`);
+  assert.equal(rootCount, 1, `${rel} must have exactly one root SVG element`);
+}
+
+test('package.json maintains zero external dependencies', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.license, 'MIT');
+  assert.equal(pkg.dependencies, undefined, 'CDE kernel must stay zero-dependency');
+  assert.equal(pkg.devDependencies, undefined, 'CDE kernel must stay zero-dependency');
+  assert.ok(pkg.scripts?.test, 'package.json must define test script');
+});
+
+test('server.mjs and public/app.js pass syntax check', () => {
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
+});
+
+test('plugins/*.json satisfy plugin contract', () => {
+  const dir = path.join(ROOT, 'plugins');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  assert.ok(files.length >= 5, 'expected at least 5 default plugin manifests');
+
+  const ids = new Set();
+  for (const file of files) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    assert.equal(typeof manifest.id, 'string', `${file}: missing id`);
+    assert.ok(!ids.has(manifest.id), `${file}: duplicate plugin id ${manifest.id}`);
+    ids.add(manifest.id);
+    assert.equal(typeof manifest.name, 'string', `${file}: missing name`);
+    assert.ok(VALID_SLOTS.has(manifest.slot), `${file}: invalid slot ${manifest.slot}`);
+    assert.ok(VALID_TRANSPORTS.has(manifest.transport), `${file}: invalid transport ${manifest.transport}`);
+  }
+});
+
+test('server.mjs enforces path traversal guard, encoding validation, allowlist, and SVG sandbox over HTTP', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8');
+  assert.match(src, /function\s+safeJoin\s*\(/, 'server.mjs must define safeJoin');
+  assert.match(src, /process\.env\.CDE_HOST\s*\|\|\s*'127\.0\.0\.1'/, 'default bind host must stay loopback');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cde-test-'));
+  const articleDir = path.join(tmpRoot, 'articles', 'demo');
+  fs.mkdirSync(articleDir, { recursive: true });
+  fs.writeFileSync(path.join(articleDir, 'article.md'), '# Demo\n', 'utf8');
+  fs.writeFileSync(path.join(articleDir, 'ok.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(path.join(articleDir, 'ok.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+  fs.writeFileSync(path.join(articleDir, 'note.txt'), 'secret-note', 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, 'outside.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+  const port = await getFreePort();
+  const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
+    env: { ...process.env, CDE_PORT: String(port), CDE_HOST: '127.0.0.1', CDE_WORKSPACE: tmpRoot },
+    stdio: 'ignore',
+  });
+
+  try {
+    const health = await waitForHealth(port);
+    assert.equal(health.status, 200);
+    assert.equal(JSON.parse(health.body).ok, true);
+
+    const png = await rawGet(port, '/api/articles/demo/asset/ok.png');
+    assert.equal(png.status, 200);
+    assert.equal(png.headers['content-type'], 'image/png');
+    assert.equal(png.headers['x-content-type-options'], 'nosniff');
+
+    const svg = await rawGet(port, '/api/articles/demo/asset/ok.svg');
+    assert.equal(svg.status, 200);
+    assert.equal(svg.headers['content-type'], 'image/svg+xml');
+    assert.equal(svg.headers['x-content-type-options'], 'nosniff');
+    assert.equal(svg.headers['content-security-policy'], "sandbox; default-src 'none'");
+
+    const txt = await rawGet(port, '/api/articles/demo/asset/note.txt');
+    assert.equal(txt.status, 403);
+
+    const traverseFile = await rawGet(port, '/api/articles/demo/asset/..%2F..%2Foutside.png');
+    assert.equal(traverseFile.status, 404);
+
+    // WHATWG URL normalizes pure %2e%2e segments before routing, still denied with 404
+    const traverseSlugNormalized = await rawGet(port, '/api/articles/%2e%2e/asset/outside.png');
+    assert.equal(traverseSlugNormalized.status, 404);
+
+    // Encoded separator reaches /api/articles/ handler and is rejected with 400
+    const traverseSlugEncodedSep = await rawGet(port, '/api/articles/..%5Coutside');
+    assert.equal(traverseSlugEncodedSep.status, 400);
+    assert.equal(JSON.parse(traverseSlugEncodedSep.body).error, 'Invalid slug');
+
+    const dotSlug = await rawGet(port, '/api/articles/.');
+    assert.equal(dotSlug.status, 400);
+
+    const badEncoding = await rawGet(port, '/api/articles/%E0%A4%A');
+    assert.equal(badEncoding.status, 400);
+    assert.equal(JSON.parse(badEncoding.body).error, 'Invalid URL encoding');
+  } finally {
+    child.kill();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('core documentation, license, and SVG assets exist and are well-formed', () => {
+  for (const rel of ['README.md', 'README_ZH.md', 'ARCHITECTURE.md', 'AGENTS.md', 'LICENSE', 'assets/logo.svg', 'assets/banner.svg']) {
+    const full = path.join(ROOT, rel);
+    assert.ok(fs.existsSync(full), `missing required file: ${rel}`);
+    assert.ok(fs.statSync(full).size > 0, `empty file: ${rel}`);
+  }
+  for (const rel of ['assets/logo.svg', 'assets/banner.svg']) {
+    const svg = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assertWellFormedSvg(svg, rel);
+  }
+});
