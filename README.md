@@ -65,7 +65,7 @@ Companion tools are optional — run what you want, leave the rest off:
 | `Ctrl / Cmd + P` | Toggle mobile preview with real local images |
 | `Ctrl / Cmd + B` | Collapse manuscript list |
 | `Ctrl / Cmd + S` | Save |
-| `1` – `5` | Switch views (outside editor focus) |
+| `1` – `6` | Switch views (outside editor focus) |
 
 ---
 
