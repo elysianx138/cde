@@ -8,6 +8,14 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  buildErrorRecoveryDataUrl,
+  buildErrorRecoveryHtml,
+  buildSplashDataUrl,
+  buildSplashHtml,
+  isLoopbackRetryUrl,
+  loadMascotDataUri,
+} from '../desktop/splash.mjs';
+import {
   compareSemver,
   evaluateRelease,
   isAllowedDownloadUrl,
@@ -170,6 +178,7 @@ test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher-core.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'splash.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'updater-core.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'updater.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'preload.cjs')]);
@@ -216,7 +225,11 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
   try {
     const health = await waitForHealth(port);
     assert.equal(health.status, 200);
-    assert.equal(JSON.parse(health.body).ok, true);
+    const healthJson = JSON.parse(health.body);
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.version, rootPkg.version, '/api/health must report package.json version');
+    assert.equal(healthJson.indexReady, true, '/api/health must report indexReady: true');
 
     const logo = await rawGet(port, '/logo.svg');
     assert.equal(logo.status, 200);
@@ -855,11 +868,53 @@ test('desktop/publisher-core.mjs validates all 9 domestic protocols and generate
   assert.doesNotThrow(() => new Function(`return ${buildFillTitleScript(hostileTitle, wechatCfg.titleSelectors)}`));
   assert.doesNotThrow(() => new Function(`return ${buildFocusBodyScript(map.get('juejin').desktop.bodySelectors, map.get('juejin').desktop.titleSelectors, { directMarkdown: '# Hi\n`code`' })}`));
 
-  // Packaging guard: desktop/package.json must ship preload + publisher + updater modules
+  // Packaging guard: desktop/package.json must ship preload + publisher + splash + updater modules
+  // and keep portable unpackDirName=false so double-clicks never delete a running instance's temp dir.
   const deskPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'));
-  for (const required of ['main.mjs', 'preload.cjs', 'publisher.mjs', 'publisher-core.mjs', 'updater.mjs', 'updater-core.mjs']) {
+  for (const required of ['main.mjs', 'preload.cjs', 'publisher.mjs', 'publisher-core.mjs', 'splash.mjs', 'updater.mjs', 'updater-core.mjs']) {
     assert.ok(deskPkg.build.files.includes(required), `desktop/package.json build.files missing ${required}`);
   }
+  assert.equal(deskPkg.build.portable.unpackDirName, false, 'portable unpackDirName must be false to prevent self-deletion on second launch');
+  assert.ok(
+    deskPkg.build.extraResources.some((r) => r.from === '../assets' && r.to === 'kernel/assets'),
+    'desktop/package.json extraResources must bundle ../assets to kernel/assets',
+  );
+});
+
+test('desktop/splash.mjs loads mascot assets and renders safe splash and error recovery screens', () => {
+  const mascotUri = loadMascotDataUri(path.join(ROOT, 'assets'));
+  assert.ok(mascotUri.startsWith('data:image/png;base64,'), 'expected writing.png / idle.png mascot data URI');
+  assert.equal(loadMascotDataUri(path.join(ROOT, 'assets'), ['../package.json']), '', 'loadMascotDataUri must block path traversal');
+
+  const splashHtml = buildSplashHtml({ mascotUri, version: '0.2.0', statusText: '正在启动…' });
+  assert.ok(splashHtml.includes('image-rendering: pixelated') && splashHtml.includes('v0.2.0'));
+  assert.ok(splashHtml.includes("default-src 'none'; img-src data:; style-src 'unsafe-inline';"), 'splash must include strict CSP');
+  assert.ok(!buildSplashHtml({ mascotUri: 'javascript:alert(1)' }).includes('javascript:'), 'splash must reject non-data:image mascotUri');
+  assert.ok(buildSplashDataUrl({ mascotUri, version: '0.2.0' }).startsWith('data:text/html;charset=utf-8,'));
+
+  // Recovery page escapes hostile HTML and strips non-loopback or credentialed retry URLs
+  assert.equal(isLoopbackRetryUrl('http://127.0.0.1:8820/'), true);
+  assert.equal(isLoopbackRetryUrl('http://user:pass@127.0.0.1:8820/'), false);
+  assert.equal(isLoopbackRetryUrl('javascript:alert(1)'), false);
+  assert.equal(isLoopbackRetryUrl('https://evil.example/'), false);
+
+  const errHtml = buildErrorRecoveryHtml({
+    mascotUri,
+    title: '<script>xss</script>',
+    detail: 'ERR_FAILED',
+    retryUrl: 'javascript:alert(1)',
+  });
+  assert.ok(!errHtml.includes('<script>xss'), 'recovery HTML must escape title');
+  assert.ok(!errHtml.includes('javascript:alert'), 'recovery HTML must reject non-loopback retryUrl');
+
+  const okRetryHtml = buildErrorRecoveryHtml({
+    mascotUri,
+    title: '加载失败',
+    detail: '重试',
+    retryUrl: 'http://127.0.0.1:8820/',
+  });
+  assert.ok(okRetryHtml.includes('href="http://127.0.0.1:8820/"'), 'recovery HTML must include valid loopback retry button');
+  assert.ok(buildErrorRecoveryDataUrl({ mascotUri }).startsWith('data:text/html;charset=utf-8,'));
 });
 
 test('desktop/updater-core.mjs validates SemVer, GitHub download allowlist, SHA-256 digests, and OS asset selection', () => {

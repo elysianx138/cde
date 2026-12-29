@@ -14,6 +14,14 @@ const PLUGINS_DIR = path.join(__dirname, 'plugins');
 const PROTOCOLS_DIR = path.join(__dirname, 'protocols');
 const FIXTURES_DIR = path.join(__dirname, 'fixtures');
 const LOGO_PATH = path.join(__dirname, 'assets', 'logo.svg');
+const APP_VERSION = process.env.CDE_VERSION || (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
 const WORKSPACE_ROOT = process.env.CDE_WORKSPACE
   ? path.resolve(process.env.CDE_WORKSPACE)
   : path.resolve(__dirname, '..');
@@ -414,7 +422,8 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, name: 'CDE', version: '0.1.0', workspaceRoot: WORKSPACE_ROOT });
+      const indexReady = fs.existsSync(path.join(PUBLIC_DIR, 'index.html'));
+      return sendJson(res, 200, { ok: true, name: 'CDE', version: APP_VERSION, indexReady, workspaceRoot: WORKSPACE_ROOT });
     }
 
     if (req.method === 'GET' && pathname === '/api/plugins') {
