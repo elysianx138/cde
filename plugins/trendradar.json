@@ -1,0 +1,17 @@
+{
+  "id": "trendradar",
+  "name": "TrendRadar",
+  "slot": "radar",
+  "transport": "mcp",
+  "default": true,
+  "repo": "https://github.com/sansan0/TrendRadar",
+  "description": "Multi-platform hot-topic aggregation, RSS, semantic deduplication, and MCP queries.",
+  "mcp": {
+    "command": "trendradar-mcp",
+    "args": [],
+    "env": {}
+  },
+  "hooks": {
+    "before_topic": ["get_trending_news", "search_news"]
+  }
+}

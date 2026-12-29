@@ -1,0 +1,19 @@
+{
+  "id": "doocs-md",
+  "name": "Doocs MD Editor",
+  "slot": "publish",
+  "transport": "local-http",
+  "default": true,
+  "repo": "https://github.com/doocs/md",
+  "description": "Markdown typesetting and draft preview for WeChat and multi-platform publishing (pairable with doocs/cose).",
+  "ui": {
+    "tabTitle": "排版预览",
+    "url": "http://127.0.0.1:8800/?locale=zh-CN"
+  },
+  "handoff": {
+    "script": "../doocs-md/scripts/publish-article.mjs"
+  },
+  "hooks": {
+    "after_draft": ["deliver_draft"]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "style-local",
+  "name": "Local Style Profiles",
+  "slot": "style",
+  "transport": "filesystem",
+  "default": true,
+  "description": "Markdown-based editorial voice cards and benchmark rules stored locally under profiles/.",
+  "config": {
+    "profilesDir": "profiles"
+  }
+}

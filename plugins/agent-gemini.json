@@ -1,0 +1,18 @@
+{
+  "id": "agent-gemini",
+  "name": "Gemini / Antigravity",
+  "slot": "agent",
+  "transport": "local-cli",
+  "default": true,
+  "description": "Primary local agent adapter for Gemini CLI / Antigravity sessions with auto-mounted MCP servers.",
+  "cli": {
+    "command": "gemini",
+    "args": [],
+    "supportsMcp": true,
+    "streaming": true
+  },
+  "ui": {
+    "collapseToolCallsByDefault": true,
+    "allowRawTerminalToggle": true
+  }
+}

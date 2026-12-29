@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CDE — Creator Development Environment</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body data-theme="editorial">
+  <header class="topbar">
+    <div class="topbar-left">
+      <nav class="menu">
+        <button class="menu-btn" id="btnNewTop" type="button">文件</button>
+        <button class="menu-btn" id="btnToggleLeft" type="button">编辑</button>
+        <button class="menu-btn" id="btnFormat" type="button">格式</button>
+        <button class="menu-btn" id="btnInsert" type="button">插入</button>
+        <button class="menu-btn" id="btnStyleMenu" type="button">样式</button>
+        <button class="menu-btn" id="btnHelp" type="button">帮助</button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <button class="action-btn" id="btnCopy" type="button">复制</button>
+      <button class="action-btn" id="btnPublish" type="button">发布</button>
+      <button class="action-btn" id="btnThemeCycle" type="button">样式</button>
+    </div>
+  </header>
+
+  <main class="workspace" id="workspace">
+    <!-- Left Sidebar: clean Doocs article list -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-toolbar" id="articlesToolbar">
+        <span class="count-pill" id="articleCount">0</span>
+        <input class="search-input" id="articleSearch" type="search" placeholder="搜索文章…" />
+        <button class="icon-btn" id="btnNewArticle" type="button" title="新建文章">+</button>
+      </div>
+
+      <div class="sidebar-list" id="sidebarList"></div>
+    </aside>
+
+    <!-- Center Markdown Editor -->
+    <section class="editor-pane">
+      <textarea
+        class="editor-textarea"
+        id="editor"
+        spellcheck="false"
+        placeholder="在这里开始写作，或点击右侧 ✦ 唤出 AI 对话…"
+      ></textarea>
+
+      <!-- Floating AI Handle (Doocs-inspired) -->
+      <button class="ai-fab" id="aiFab" type="button" title="AI 对话 (Ctrl+J)">
+        <span>✦</span>
+      </button>
+    </section>
+
+    <!-- Right Preview -->
+    <section class="preview-pane">
+      <div class="preview-scroll" id="previewScroll">
+        <div class="preview-stage" id="previewStage"></div>
+      </div>
+    </section>
+
+    <!-- Collapsible / Dockable AI Drawer -->
+    <aside class="ai-drawer" id="aiDrawer" aria-hidden="true">
+      <div class="ai-drawer-head">
+        <div class="ai-title">
+          <span class="ai-spark">✦</span>
+          <strong>Gemini / Antigravity</strong>
+          <span class="ai-badge">MCP</span>
+        </div>
+        <div class="ai-head-actions">
+          <button class="icon-btn" id="btnPinAi" type="button" title="固定 / 取消固定侧栏">📌</button>
+          <button class="icon-btn" id="btnCloseAi" type="button" title="收起">×</button>
+        </div>
+      </div>
+
+      <div class="ai-messages" id="aiMessages">
+        <div class="ai-msg ai-msg-assistant">
+          <div class="ai-msg-body">
+            我已绑定当前文章上下文。你可以让我拉取 <strong>TrendRadar 热点</strong>、参考 <strong>风格卡</strong> 写稿，或调用 <strong>c7s</strong> 查看历史数据。
+          </div>
+          <details class="tool-call">
+            <summary>✓ 插件总线已就绪（默认折叠工具详情）</summary>
+            <pre id="aiContextDebug">等待载入文章…</pre>
+          </details>
+        </div>
+      </div>
+
+      <div class="ai-quick">
+        <button class="chip" data-prompt="帮我结合当前文章结构，提出 3 个更有反差感的 16 字以内标题。" type="button">优化标题</button>
+        <button class="chip" data-prompt="按公众号和小红书两个平台，分别拆出适合的开头钩子。" type="button">多平台钩子</button>
+        <button class="chip" data-prompt="检查 c7s 最近表现，给我下一篇选题方向。" type="button">c7s 复盘</button>
+      </div>
+
+      <form class="ai-composer" id="aiForm">
+        <textarea id="aiInput" rows="2" placeholder="和 AI 聊选题、规则、改稿…（v0.2 将直连本机 CLI Agent 流）"></textarea>
+        <button class="action-btn action-primary" type="submit">发送</button>
+      </form>
+    </aside>
+  </main>
+
+  <!-- Modal: Plugins / Style / Help / Harness -->
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h3 id="modalTitle">插件中心</h3>
+        <button class="icon-btn" id="btnCloseModal" type="button">×</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
