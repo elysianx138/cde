@@ -144,6 +144,12 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.equal(health.status, 200);
     assert.equal(JSON.parse(health.body).ok, true);
 
+    const logo = await rawGet(port, '/logo.svg');
+    assert.equal(logo.status, 200);
+    assert.equal(logo.headers['content-type'], 'image/svg+xml');
+    assert.equal(logo.headers['x-content-type-options'], 'nosniff');
+    assertWellFormedSvg(logo.body, '/logo.svg');
+
     const png = await rawGet(port, '/api/articles/demo/asset/ok.png');
     assert.equal(png.status, 200);
     assert.equal(png.headers['content-type'], 'image/png');

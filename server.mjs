@@ -11,6 +11,7 @@ const PORT = Number(process.env.CDE_PORT || 8820);
 const HOST = process.env.CDE_HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PLUGINS_DIR = path.join(__dirname, 'plugins');
+const LOGO_PATH = path.join(__dirname, 'assets', 'logo.svg');
 const WORKSPACE_ROOT = process.env.CDE_WORKSPACE
   ? path.resolve(process.env.CDE_WORKSPACE)
   : path.resolve(__dirname, '..');
@@ -426,6 +427,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/c7s/summary') {
       const summary = await fetchC7sSummary();
       return sendJson(res, 200, summary);
+    }
+
+    if (req.method === 'GET' && pathname === '/logo.svg' && fs.existsSync(LOGO_PATH)) {
+      res.writeHead(200, {
+        'Content-Type': 'image/svg+xml',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return fs.createReadStream(LOGO_PATH).pipe(res);
     }
 
     if (req.method === 'GET' && !pathname.startsWith('/api/')) {

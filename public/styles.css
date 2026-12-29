@@ -78,17 +78,9 @@ kbd {
 }
 
 .rail-logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: var(--t1);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 13px;
-  letter-spacing: -0.03em;
+  width: 30px;
+  height: 30px;
+  display: block;
   user-select: none;
   margin-bottom: 4px;
 }
