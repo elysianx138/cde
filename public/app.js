@@ -513,20 +513,40 @@ function scheduleSave() {
   state.saveTimer = setTimeout(saveArticle, 800);
 }
 
-async function createArticle() {
-  const title = prompt('新建稿件标题：', '');
-  if (!title || !title.trim()) return;
-  const resp = await fetch('/api/articles', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: title.trim() }),
-  });
-  if (!resp.ok) { showToast('新建失败'); return; }
-  const data = await resp.json();
-  await loadArticles();
-  await openArticle(data.article.slug);
-  switchView('write');
-  showToast('已新建稿件');
+function closeNewArticleModal() {
+  $('newArticleMask').hidden = true;
+}
+
+function createArticle() {
+  closePalette();
+  $('newArticleMask').hidden = false;
+  $('newArticleInput').value = '';
+  $('newArticleInput').focus();
+}
+
+async function submitNewArticle(e) {
+  e.preventDefault();
+  const title = ($('newArticleInput').value || '').trim();
+  if (!title) {
+    $('newArticleInput').focus();
+    return;
+  }
+  closeNewArticleModal();
+  try {
+    const resp = await fetch('/api/articles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    });
+    if (!resp.ok) { showToast('新建失败'); return; }
+    const data = await resp.json();
+    await loadArticles();
+    await openArticle(data.article.slug);
+    switchView('write');
+    showToast('已新建稿件');
+  } catch {
+    showToast('新建失败');
+  }
 }
 
 function togglePreview(force) {
@@ -591,6 +611,7 @@ function runPalette(idx) {
 }
 
 function openPalette() {
+  closeNewArticleModal();
   $('paletteMask').hidden = false;
   $('paletteInput').value = '';
   state.paletteIdx = 0;
@@ -659,6 +680,8 @@ function bindEvents() {
     $('aiMessages').scrollTop = $('aiMessages').scrollHeight;
   });
 
+  $('newArticleMask').addEventListener('click', (e) => { if (e.target === $('newArticleMask')) closeNewArticleModal(); });
+  $('newArticleForm').addEventListener('submit', submitNewArticle);
   $('paletteMask').addEventListener('click', (e) => { if (e.target === $('paletteMask')) closePalette(); });
   $('paletteInput').addEventListener('input', () => { state.paletteIdx = 0; renderPalette(); });
   $('paletteInput').addEventListener('keydown', (e) => {
@@ -676,7 +699,8 @@ function bindEvents() {
     if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); switchView('write'); togglePreview(); return; }
     if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); $('view-write').classList.toggle('collapsed'); return; }
     if (e.key === 'Escape') {
-      if (!$('paletteMask').hidden) closePalette();
+      if (!$('newArticleMask').hidden) closeNewArticleModal();
+      else if (!$('paletteMask').hidden) closePalette();
       else if ($('aiDrawer').classList.contains('open')) toggleAi(false);
       return;
     }
