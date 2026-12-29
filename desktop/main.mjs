@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDesktopPublisher } from './publisher.mjs';
+import { buildErrorRecoveryDataUrl, buildSplashDataUrl, loadMascotDataUri } from './splash.mjs';
 import { createDesktopUpdater } from './updater.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -16,6 +17,7 @@ const KERNEL_ROOT = app.isPackaged
   : path.resolve(__dirname, '..');
 const SERVER_ENTRY = path.join(KERNEL_ROOT, 'server.mjs');
 const PROTOCOLS_DIR = path.join(KERNEL_ROOT, 'protocols');
+const ASSETS_DIR = path.join(KERNEL_ROOT, 'assets');
 const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
 const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
@@ -83,13 +85,37 @@ function getFreePort() {
   });
 }
 
+function getSplashUrl(statusText = '正在启动本地工作区…') {
+  const mascotUri = loadMascotDataUri(ASSETS_DIR, ['mascot/writing.png', 'mascot/idle.png', 'logo.svg']);
+  return buildSplashDataUrl({ mascotUri, version: app.getVersion(), statusText });
+}
+
+function getRecoveryUrl({ title, detail, retryUrl = '' }) {
+  const mascotUri = loadMascotDataUri(ASSETS_DIR, ['mascot/idle.png', 'mascot/writing.png', 'logo.svg']);
+  return buildErrorRecoveryDataUrl({ mascotUri, title, detail, retryUrl });
+}
+
 function pingHealth(port) {
   return new Promise((resolve) => {
     const req = http.request(
       { host: '127.0.0.1', port, path: '/api/health', method: 'GET', timeout: 800 },
       (res) => {
-        res.resume();
-        resolve(res.statusCode === 200);
+        if (res.statusCode !== 200) {
+          res.resume();
+          resolve(false);
+          return;
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            resolve(Boolean(data?.ok) && data.indexReady !== false);
+          } catch {
+            resolve(false);
+          }
+        });
+        res.on('error', () => resolve(false));
       },
     );
     req.on('error', () => resolve(false));
@@ -176,6 +202,7 @@ async function startKernel(workspaceRoot, shouldCommit = () => true) {
       CDE_HOST: '127.0.0.1',
       CDE_PORT: String(port),
       CDE_WORKSPACE: workspaceRoot,
+      CDE_VERSION: app.getVersion(),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -217,14 +244,25 @@ async function startKernel(workspaceRoot, shouldCommit = () => true) {
   return `http://127.0.0.1:${port}`;
 }
 
-function ensureKernelStarted(workspaceRoot) {
+function ensureKernelStarted(workspaceRoot, shouldCommit = () => true) {
   if (!startingPromise) {
     const target = workspaceRoot || currentWorkspace || resolveInitialWorkspace();
-    startingPromise = startKernel(target).finally(() => {
+    startingPromise = startKernel(target, shouldCommit).finally(() => {
       startingPromise = null;
     });
   }
   return startingPromise;
+}
+
+function isLoopbackHttpUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '0.0.0.0';
+  } catch {
+    return false;
+  }
 }
 
 function isSameKernelOrigin(rawUrl) {
@@ -261,18 +299,29 @@ async function chooseWorkspace() {
       : await dialog.showOpenDialog(opts);
     if (seq !== switchSeq || res.canceled || !res.filePaths.length) return;
     const next = res.filePaths[0];
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadURL(getSplashUrl('正在切换工作区…')).catch(() => {});
+    }
     const url = await startKernel(next, () => seq === switchSeq);
     if (!url || seq !== switchSeq || isQuitting) return;
     publisher.cancelPublish();
     writeConfig({ ...readConfig(), workspaceRoot: next });
-    if (mainWindow) {
-      mainWindow.loadURL(url);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadURL(url).catch(() => {});
     } else {
       createWindow(url);
     }
   } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
     if (!isQuitting && seq === switchSeq) {
-      dialog.showErrorBox('切换工作区失败', err instanceof Error ? err.message : String(err));
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (kernelPort) {
+          mainWindow.loadURL(`http://127.0.0.1:${kernelPort}`).catch(() => {});
+        } else {
+          mainWindow.loadURL(getRecoveryUrl({ title: '切换工作区失败', detail })).catch(() => {});
+        }
+      }
+      dialog.showErrorBox('切换工作区失败', detail);
     }
   }
 }
@@ -331,15 +380,26 @@ function buildMenu() {
           click: async () => {
             await ensureMainWindow();
             if (!mainWindow || mainWindow.isDestroyed()) return;
-            const notify = () => {
-              if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send('cde:update:open-modal');
+            const win = mainWindow;
+            const wc = win.webContents;
+            const sendOpenModal = () => {
+              if (!win.isDestroyed()) {
+                wc.send('cde:update:open-modal');
               }
             };
-            if (mainWindow.webContents.isLoading()) {
-              mainWindow.webContents.once('did-finish-load', notify);
+            if (isSameKernelOrigin(wc.getURL()) && !wc.isLoading()) {
+              sendOpenModal();
             } else {
-              notify();
+              const onKernelLoad = () => {
+                if (win.isDestroyed()) return;
+                if (!isSameKernelOrigin(wc.getURL())) return;
+                wc.removeListener('did-finish-load', onKernelLoad);
+                sendOpenModal();
+              };
+              wc.on('did-finish-load', onKernelLoad);
+              win.once('closed', () => {
+                if (!wc.isDestroyed()) wc.removeListener('did-finish-load', onKernelLoad);
+              });
             }
             updater.checkForUpdates({ silent: false });
           },
@@ -412,7 +472,7 @@ function registerPublishIpc() {
   });
 }
 
-function createWindow(url) {
+function createWindow(initialUrl = null) {
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -430,6 +490,9 @@ function createWindow(url) {
     },
   });
 
+  let autoRetryCount = 0;
+  let retryTimer = null;
+
   win.webContents.setWindowOpenHandler(({ url: target }) => {
     if (!isSameKernelOrigin(target)) {
       openExternalIfHttp(target);
@@ -440,16 +503,43 @@ function createWindow(url) {
   win.webContents.on('will-navigate', (event, target) => {
     if (!isSameKernelOrigin(target)) {
       event.preventDefault();
+      if (isLoopbackHttpUrl(target)) {
+        // Stale loopback retry link after kernel restart/port change: redirect to live kernel or restart.
+        if (kernelPort) {
+          win.loadURL(`http://127.0.0.1:${kernelPort}/`).catch(() => {});
+        } else {
+          const seq = switchSeq;
+          win.loadURL(getSplashUrl('正在重新启动本地内核…')).catch(() => {});
+          ensureKernelStarted(resolveInitialWorkspace(), () => seq === switchSeq)
+            .then((nextUrl) => {
+              if (nextUrl && seq === switchSeq && !win.isDestroyed() && !isQuitting) {
+                win.loadURL(nextUrl).catch(() => {});
+              }
+            })
+            .catch((err) => {
+              if (!win.isDestroyed() && !isQuitting) {
+                win.loadURL(getRecoveryUrl({
+                  title: 'CDE 本地内核启动失败',
+                  detail: err instanceof Error ? err.message : String(err),
+                })).catch(() => {});
+              }
+            });
+        }
+        return;
+      }
       openExternalIfHttp(target);
     }
   });
 
-  win.on('closed', () => {
-    publisher.cancelPublish();
-    if (mainWindow === win) mainWindow = null;
-  });
-
-  win.webContents.once('did-finish-load', () => {
+  win.webContents.on('did-finish-load', () => {
+    if (win.isDestroyed()) return;
+    const loadedUrl = win.webContents.getURL();
+    if (!isSameKernelOrigin(loadedUrl)) return;
+    autoRetryCount = 0;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     if (startupUpdateScheduled || isQuitting) return;
     startupUpdateScheduled = true;
     startupUpdateTimer = setTimeout(() => {
@@ -458,8 +548,61 @@ function createWindow(url) {
     }, 4000);
   });
 
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || win.isDestroyed() || isQuitting) return;
+    if (errorCode === -3) return; // ERR_ABORTED on normal navigation
+    if (String(validatedURL || '').startsWith('data:')) return;
+
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+
+    if (kernelPort && autoRetryCount < 1) {
+      autoRetryCount += 1;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!win.isDestroyed() && !isQuitting && kernelPort) {
+          win.loadURL(`http://127.0.0.1:${kernelPort}/`).catch(() => {});
+        }
+      }, 600);
+      return;
+    }
+
+    const retryUrl = kernelPort ? `http://127.0.0.1:${kernelPort}/` : '';
+    win.loadURL(getRecoveryUrl({
+      title: '本地工作区加载失败',
+      detail: `${errorDescription || '无法连接到本地内核'} (code ${errorCode})。请点击下方重试，或重启 CDE。`,
+      retryUrl,
+    })).catch(() => {});
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (win.isDestroyed() || isQuitting || details?.reason === 'clean-exit') return;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    const retryUrl = kernelPort ? `http://127.0.0.1:${kernelPort}/` : '';
+    win.loadURL(getRecoveryUrl({
+      title: '页面渲染进程意外中断',
+      detail: `原因：${details?.reason || 'unknown'}。你的本地稿件已安全保留，点击下方即可恢复。`,
+      retryUrl,
+    })).catch(() => {});
+  });
+
+  win.on('closed', () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    publisher.cancelPublish();
+    if (mainWindow === win) mainWindow = null;
+  });
+
   mainWindow = win;
-  win.loadURL(url);
+  win.loadURL(initialUrl || getSplashUrl()).catch(() => {});
+  return win;
 }
 
 async function ensureMainWindow({ quitOnError = false } = {}) {
@@ -469,18 +612,33 @@ async function ensureMainWindow({ quitOnError = false } = {}) {
     mainWindow.focus();
     return;
   }
+
+  const seq = switchSeq;
+  // Show the mascot splash screen immediately so launch never appears blank or unresponsive.
+  const win = createWindow(getSplashUrl());
+
   try {
     const healthy = kernelProc && kernelPort && (await pingHealth(kernelPort));
-    const url = healthy ? `http://127.0.0.1:${kernelPort}` : await ensureKernelStarted(resolveInitialWorkspace());
-    if (!url || isQuitting) return;
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      createWindow(url);
+    const url = healthy
+      ? `http://127.0.0.1:${kernelPort}`
+      : await ensureKernelStarted(resolveInitialWorkspace(), () => seq === switchSeq);
+    if (!url || seq !== switchSeq || isQuitting) return;
+    if (win && !win.isDestroyed()) {
+      win.loadURL(url).catch(() => {});
     }
   } catch (err) {
-    if (!isQuitting) {
-      dialog.showErrorBox('CDE 启动失败', err instanceof Error ? err.message : String(err));
+    const detail = err instanceof Error ? err.message : String(err);
+    if (!isQuitting && seq === switchSeq) {
+      if (win && !win.isDestroyed()) {
+        win.loadURL(getRecoveryUrl({
+          title: 'CDE 本地内核启动失败',
+          detail,
+        })).catch(() => {});
+      } else {
+        dialog.showErrorBox('CDE 启动失败', detail);
+        if (quitOnError) app.quit();
+      }
     }
-    if (quitOnError) app.quit();
   }
 }
 

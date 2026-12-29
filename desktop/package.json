@@ -29,6 +29,7 @@
       "preload.cjs",
       "publisher.mjs",
       "publisher-core.mjs",
+      "splash.mjs",
       "updater.mjs",
       "updater-core.mjs",
       "package.json",
@@ -73,7 +74,8 @@
       "allowToChangeInstallationDirectory": true
     },
     "portable": {
-      "artifactName": "CDE-${version}-win-${arch}-Portable.${ext}"
+      "artifactName": "CDE-${version}-win-${arch}-Portable.${ext}",
+      "unpackDirName": false
     },
     "mac": {
       "icon": "build/icon.png",
