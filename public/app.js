@@ -1,5 +1,6 @@
+import { buildCosePayload, createCoseBridge, safeExternalUrl, safePublicThumb } from './cose-bridge.js';
 import { createLiveEditor } from './live-editor.js';
-import { compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
+import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
 import { parseMarkdownAst } from './publish.js';
 
 const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'profile'];
@@ -8,6 +9,21 @@ const IMG_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="
 
 const LEGACY_PLATFORM_ALIASES = { xhs: 'xiaohongshu' };
 const initialPlatform = localStorage.getItem('cde.previewPlatform') || 'wechat';
+const DEFAULT_PUBLISH_TARGETS = ['wechat', 'toutiao', 'zhihu'];
+
+function loadSavedPublishTargets() {
+  try {
+    const raw = localStorage.getItem('cde.publishTargets');
+    if (raw === null) return new Set(DEFAULT_PUBLISH_TARGETS);
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.map((id) => LEGACY_PLATFORM_ALIASES[id] || String(id)));
+    }
+  } catch { /* ignore malformed storage */ }
+  return new Set(DEFAULT_PUBLISH_TARGETS);
+}
+
+const coseBridge = createCoseBridge(window);
 
 const state = {
   view: 'write',
@@ -28,6 +44,26 @@ const state = {
   paletteItems: [],
   paletteIdx: 0,
   heatSelectedDay: null,
+  publish: {
+    open: false,
+    selected: loadSavedPublishTargets(),
+    coseConnected: coseBridge.isAvailable(),
+    coseSupportedIds: null,
+    probing: false,
+    checkingLogins: false,
+    loginStatus: {},
+    syncing: false,
+    stopping: false,
+    abortCtrl: null,
+    runStatus: {},
+    copiedIds: new Set(),
+    localImages: 0,
+    conformanceIssues: [],
+    openSeq: 0,
+    probeSeq: 0,
+    syncSeq: 0,
+    returnFocusEl: null,
+  },
 };
 
 function localDayKey(date) {
@@ -272,8 +308,10 @@ function updateStatusBar() {
   $('sbImages').textContent = `${imgs} 图`;
 
   $('sbPlugins').innerHTML = state.plugins.map((p) => {
-    const ok = p.status === 'online' || p.status === 'ready';
-    const warn = p.status === 'standby';
+    const coseOnline = p.id === 'doocs-cose' && state.publish.coseConnected;
+    const status = coseOnline ? 'online' : p.status;
+    const ok = status === 'online' || status === 'ready';
+    const warn = status === 'standby';
     const short = PLUGIN_SHORT_NAMES[p.id] || p.name || p.id;
     return `<button class="sb-plug" data-go-plugins="1" type="button"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${esc(short)}</button>`;
   }).join('');
@@ -413,9 +451,11 @@ function renderReview() {
 
 function renderPlugins() {
   $('pluginsList').innerHTML = state.plugins.map((p) => {
-    const ok = p.status === 'online' || p.status === 'ready';
-    const warn = p.status === 'standby';
-    const label = ok ? (p.status === 'online' ? '在线' : '就绪') : (warn ? '待启动' : '离线');
+    const coseOnline = p.id === 'doocs-cose' && state.publish.coseConnected;
+    const status = coseOnline ? 'online' : p.status;
+    const ok = status === 'online' || status === 'ready';
+    const warn = status === 'standby';
+    const label = ok ? (status === 'online' ? '在线' : '就绪') : (warn ? '待启动' : '离线');
     return `
       <div class="ledger-row plugin-row">
         <div class="lg-title">${esc(p.name)}</div>
@@ -594,6 +634,7 @@ async function loadProtocols() {
   }
   renderPreviewControls();
   renderPreview();
+  if (state.publish.open) renderPublishModal();
 }
 
 async function loadC7s() {
@@ -636,6 +677,7 @@ async function flushPendingSave() {
 }
 
 async function openArticle(slug) {
+  closePublishModal();
   await flushPendingSave();
   const resp = await fetch(`/api/articles/${encodeURIComponent(slug)}`);
   if (!resp.ok) { showToast('无法读取文章'); return; }
@@ -660,6 +702,7 @@ async function openArticle(slug) {
 }
 
 async function openAcidTestFixture() {
+  closePublishModal();
   await flushPendingSave();
   try {
     const resp = await fetch('/api/fixture/kitchen-sink');
@@ -742,6 +785,7 @@ function closeNewArticleModal() {
 
 function createArticle() {
   closePalette();
+  closePublishModal();
   $('newArticleMask').hidden = false;
   $('newArticleInput').value = '';
   $('newArticleInput').focus();
@@ -802,6 +846,7 @@ function buildCommands() {
     { label: '切换实时预览 / 源码模式', grp: '操作', key: 'Ctrl E', run: () => { switchView('write'); toggleEditorMode(); } },
     { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
     { label: '打开排版基准测试稿（Acid Test）', grp: '操作', key: '', run: openAcidTestFixture },
+    { label: '多平台发布 (COSE)', grp: '操作', key: '', run: openPublishModal },
     { label: '收起 / 展开稿件列表', grp: '操作', key: 'Ctrl B', run: () => $('view-write').classList.toggle('collapsed') },
     { label: '打开 / 收起 AI 对话', grp: '操作', key: 'Ctrl J', run: () => toggleAi() },
     { label: '复制 Markdown', grp: '操作', key: '', run: () => $('btnCopyMd').click() },
@@ -837,6 +882,7 @@ function runPalette(idx) {
 
 function openPalette() {
   closeNewArticleModal();
+  closePublishModal();
   $('paletteMask').hidden = false;
   $('paletteInput').value = '';
   state.paletteIdx = 0;
@@ -846,17 +892,453 @@ function openPalette() {
 
 function closePalette() { $('paletteMask').hidden = true; }
 
+/* Multi-Platform Publish Modal (COSE Extension + Declarative Protocol Compiler) */
+function getPublishProtocols() {
+  return state.protocols.length ? state.protocols : [FALLBACK_PROTOCOL];
+}
+
+function isCoseDeliverable(protocol) {
+  if (Array.isArray(protocol.delivery) && !protocol.delivery.includes('cose')) {
+    return false;
+  }
+  const supported = state.publish.coseSupportedIds;
+  if (state.publish.coseConnected && supported instanceof Set && supported.size > 0) {
+    return supported.has(protocol.coseId || protocol.id);
+  }
+  return true;
+}
+
+function savePublishTargets() {
+  try {
+    localStorage.setItem('cde.publishTargets', JSON.stringify(Array.from(state.publish.selected)));
+  } catch { /* ignore storage quota errors */ }
+}
+
+function getSelectedProtocols() {
+  return getPublishProtocols().filter((p) => isCoseDeliverable(p) && state.publish.selected.has(p.id));
+}
+
+function getArticlePublicThumb() {
+  const imgs = Array.isArray(state.activeManifest?.images) ? state.activeManifest.images : [];
+  for (const im of imgs) {
+    const candidate = safePublicThumb(im?.url || im?.src || '');
+    if (candidate) return candidate;
+  }
+  return '';
+}
+
+function recomputePublishDiagnostics() {
+  const ast = parseMarkdownAst($('editor').value);
+  const opts = currentCompileOpts();
+  const targets = getSelectedProtocols();
+  const toCheck = targets.length ? targets : [getActiveProtocol()];
+  let maxLocalImages = 0;
+  const issues = [];
+  for (const p of toCheck) {
+    const compiled = compileForProtocol(ast, p, opts);
+    if ((compiled.localImages || 0) > maxLocalImages) {
+      maxLocalImages = compiled.localImages || 0;
+    }
+    const res = checkProtocolConformance(compiled, p);
+    if (Array.isArray(res?.violations)) {
+      for (const v of res.violations) {
+        issues.push(`${p.name}：${v}`);
+      }
+    }
+  }
+  state.publish.localImages = maxLocalImages;
+  state.publish.conformanceIssues = issues;
+}
+
+function formatRowStatusHtml(protocol) {
+  if (!isCoseDeliverable(protocol)) {
+    return '<span class="pub-state">仅剪贴板复制</span>';
+  }
+
+  const run = state.publish.runStatus[protocol.id];
+  if (run) {
+    if (run.status === 'queued') return '<span class="pub-state">等待中…</span>';
+    if (run.status === 'syncing') return `<span class="pub-state run">${esc(run.message || '同步中…')}</span>`;
+    if (run.status === 'done') {
+      const safeLink = safeExternalUrl(run.draftLink || '');
+      if (safeLink) {
+        return `<span class="pub-state ok"><a href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer">已生成草稿 ↗</a></span>`;
+      }
+      return `<span class="pub-state ok">${esc(run.message || '已生成草稿')}</span>`;
+    }
+    if (run.status === 'cancelled') return '<span class="pub-state">已停止</span>';
+    return `<span class="pub-state err" title="${esc(run.message || '同步失败')}">${esc(run.message || '同步失败')}</span>`;
+  }
+
+  if (state.publish.coseConnected) {
+    if (state.publish.checkingLogins) return '<span class="pub-state">检测登录态…</span>';
+    const coseId = protocol.coseId || protocol.id;
+    const info = state.publish.loginStatus[coseId];
+    if (info?.loggedIn) {
+      const user = info.username ? ` · ${info.username}` : '';
+      return `<span class="pub-state ok" title="${esc(info.username || '已登录')}">已登录${esc(user)}</span>`;
+    }
+    if (info) return '<span class="pub-state">未登录（将打开登录页）</span>';
+    return '<span class="pub-state">COSE 就绪</span>';
+  }
+
+  return '<span class="pub-state">待连接 COSE / 可复制</span>';
+}
+
+function renderPublishModal({ preserveFocusId = null } = {}) {
+  if (!state.publish.open) return;
+  const list = getPublishProtocols();
+  const validIds = new Set(list.map((p) => p.id));
+  for (const id of Array.from(state.publish.selected)) {
+    if (!validIds.has(id)) state.publish.selected.delete(id);
+  }
+  const deliverableCount = list.filter((p) => isCoseDeliverable(p)).length;
+  const selectedList = getSelectedProtocols();
+
+  const titleText = ($('titleInput').value || '').trim() || '未命名稿件';
+  $('pubArticleTitle').textContent = state.isFixture ? `${titleText}（基准稿）` : titleText;
+
+  // COSE engine status bar (strictly honest)
+  const bar = $('pubCoseBar');
+  if (state.publish.probing) {
+    bar.innerHTML = '<div class="pub-engine-main"><i class="sb-dot warn"></i><span>正在检测 doocs/cose 浏览器扩展…</span></div>';
+  } else if (state.publish.coseConnected) {
+    bar.innerHTML = `
+      <div class="pub-engine-main">
+        <i class="sb-dot ok"></i>
+        <span><strong>doocs/cose 扩展已连接</strong> · 将按各平台协议分别编译后顺序同步到草稿箱</span>
+      </div>`;
+  } else {
+    bar.innerHTML = `
+      <div class="pub-engine-main">
+        <i class="sb-dot"></i>
+        <span>未检测到 <strong>doocs/cose</strong> 扩展（若在桌面端，请用浏览器打开当前地址并授权此站点；也可直接点右侧「复制适配」）</span>
+      </div>
+      <div class="pub-engine-actions">
+        <a href="https://github.com/doocs/cose" target="_blank" rel="noopener noreferrer">安装说明 ↗</a>
+      </div>`;
+  }
+
+  $('pubSelectedCount').textContent = `已选 ${selectedList.length} / ${deliverableCount}`;
+  $('btnCheckCose').disabled = state.publish.probing || state.publish.syncing;
+  document.querySelectorAll('[data-pub-preset]').forEach((btn) => {
+    btn.disabled = state.publish.syncing;
+  });
+
+  // Grouped checklist
+  const groups = new Map();
+  for (const p of list) {
+    const g = p.group || 'media';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(p);
+  }
+
+  const rowsHtml = [];
+  for (const [grp, items] of groups.entries()) {
+    rowsHtml.push(`<div class="pub-group-head">${esc(PROTOCOL_GROUP_LABELS[grp] || grp)}</div>`);
+    for (const p of items) {
+      const deliverable = isCoseDeliverable(p);
+      const checked = deliverable && state.publish.selected.has(p.id) ? 'checked' : '';
+      const disabled = state.publish.syncing || !deliverable ? 'disabled' : '';
+      const copied = state.publish.copiedIds.has(p.id);
+      rowsHtml.push(`
+        <div class="pub-row" data-pub-id="${esc(p.id)}">
+          <input type="checkbox" id="pub-chk-${esc(p.id)}" data-pub-toggle="${esc(p.id)}" ${checked} ${disabled} />
+          <label class="pub-plat" for="pub-chk-${esc(p.id)}">
+            <span class="pub-plat-name">${esc(p.name)}</span>
+            <span class="pub-plat-rule">${esc(formatProtocolSummary(p))}</span>
+          </label>
+          ${formatRowStatusHtml(p)}
+          <button class="pub-copy-btn ${copied ? 'copied' : ''}" data-pub-copy="${esc(p.id)}" type="button">${copied ? '已复制' : '复制适配'}</button>
+        </div>`);
+    }
+  }
+  $('pubPlatformList').innerHTML = rowsHtml.join('');
+
+  $('pubPlatformList').querySelectorAll('[data-pub-toggle]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const id = input.dataset.pubToggle;
+      if (input.checked) state.publish.selected.add(id);
+      else state.publish.selected.delete(id);
+      savePublishTargets();
+      recomputePublishDiagnostics();
+      renderPublishModal({ preserveFocusId: id });
+    });
+  });
+
+  $('pubPlatformList').querySelectorAll('[data-pub-copy]').forEach((btn) => {
+    btn.addEventListener('click', () => copyForSpecificProtocol(btn.dataset.pubCopy));
+  });
+
+  if (preserveFocusId) {
+    const focusTarget = document.getElementById(`pub-chk-${preserveFocusId}`);
+    if (focusTarget && !focusTarget.disabled) focusTarget.focus();
+  }
+
+  // Honest notice for local images / conformance warnings
+  const noticeParts = [];
+  if (state.publish.localImages > 0) {
+    noticeParts.push(`当前稿件含 ${state.publish.localImages} 张本地配图：同步或粘贴后请在目标平台编辑器中上传替换。`);
+  }
+  if (state.publish.conformanceIssues.length > 0) {
+    noticeParts.push(`协议校验提示：${state.publish.conformanceIssues.slice(0, 2).join('；')}`);
+  }
+  const noticeEl = $('pubNotice');
+  if (noticeParts.length) {
+    noticeEl.textContent = noticeParts.join(' ');
+    noticeEl.hidden = false;
+  } else {
+    noticeEl.hidden = true;
+    noticeEl.textContent = '';
+  }
+
+  // Optional Doocs MD shortcut only when local Doocs (8800) is genuinely online
+  const doocs = state.plugins.find((p) => p.id === 'doocs-md');
+  $('btnPubDoocs').hidden = !(doocs?.online && doocs.ui?.url);
+
+  // Primary publish button
+  const runBtn = $('btnRunPublish');
+  if (state.publish.syncing) {
+    runBtn.disabled = state.publish.stopping;
+    runBtn.textContent = state.publish.stopping ? '正在停止…' : '停止同步';
+  } else if (!state.publish.coseConnected) {
+    runBtn.disabled = true;
+    runBtn.textContent = selectedList.length ? `需授权 COSE 扩展 (${selectedList.length})` : '需授权 COSE 扩展';
+  } else {
+    runBtn.disabled = selectedList.length === 0;
+    runBtn.textContent = selectedList.length ? `一键发布 (${selectedList.length})` : '请选择目标平台';
+  }
+}
+
+async function copyForSpecificProtocol(protocolId) {
+  const protocol = getPublishProtocols().find((p) => p.id === protocolId);
+  if (!protocol) return;
+  const ast = parseMarkdownAst($('editor').value);
+  const compiled = compileForProtocol(ast, protocol, currentCompileOpts());
+  try {
+    const ok = compiled.copyHtml
+      ? await copyRichHtml(compiled.copyHtml, compiled.copyText)
+      : await copyPlainText(compiled.copyText);
+    if (!ok) {
+      showToast('复制失败');
+      return;
+    }
+    state.publish.copiedIds.add(protocol.id);
+    renderPublishModal();
+    showToast(`已复制${protocol.name}适配内容`);
+  } catch {
+    showToast('复制失败');
+  }
+}
+
+async function refreshCoseStatus() {
+  const seq = ++state.publish.probeSeq;
+  state.publish.probing = true;
+  renderPublishModal();
+
+  const res = await coseBridge.probe({ timeoutMs: 1200 });
+  if (seq !== state.publish.probeSeq) return;
+  state.publish.probing = false;
+  state.publish.coseConnected = res.connected;
+  state.publish.coseSupportedIds = res.connected && Array.isArray(res.platforms) && res.platforms.length
+    ? new Set(res.platforms.map((p) => p?.id || p?.type).filter(Boolean))
+    : null;
+  updateStatusBar();
+  if (state.view === 'plugins') renderPlugins();
+
+  if (!res.connected) {
+    state.publish.checkingLogins = false;
+    state.publish.loginStatus = {};
+    renderPublishModal();
+    return;
+  }
+
+  state.publish.checkingLogins = true;
+  recomputePublishDiagnostics();
+  renderPublishModal();
+  const coseIds = getPublishProtocols()
+    .filter((p) => isCoseDeliverable(p))
+    .map((p) => p.coseId || p.id);
+  const st = await coseBridge.checkStatuses(coseIds, { timeoutMs: 15000 });
+  if (seq !== state.publish.probeSeq) return;
+  state.publish.checkingLogins = false;
+  state.publish.loginStatus = st.ok ? st.status : {};
+  renderPublishModal();
+}
+
+async function openPublishModal() {
+  const myOpenSeq = ++state.publish.openSeq;
+  state.publish.returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  closePalette();
+  closeNewArticleModal();
+  if (state.publish.abortCtrl) {
+    state.publish.syncSeq += 1;
+    state.publish.abortCtrl.abort();
+    state.publish.abortCtrl = null;
+    state.publish.syncing = false;
+    state.publish.stopping = false;
+  }
+  await flushPendingSave();
+  if (myOpenSeq !== state.publish.openSeq) return;
+
+  state.publish.runStatus = {};
+  state.publish.copiedIds.clear();
+  state.publish.open = true;
+  recomputePublishDiagnostics();
+
+  $('publishMask').hidden = false;
+  renderPublishModal();
+  $('btnClosePublish')?.focus();
+  await refreshCoseStatus();
+}
+
+function closePublishModal() {
+  state.publish.openSeq += 1;
+  state.publish.probeSeq += 1;
+  state.publish.syncSeq += 1;
+  if (state.publish.abortCtrl) {
+    state.publish.abortCtrl.abort();
+    state.publish.abortCtrl = null;
+  }
+  const wasOpen = state.publish.open;
+  state.publish.probing = false;
+  state.publish.checkingLogins = false;
+  state.publish.syncing = false;
+  state.publish.stopping = false;
+  state.publish.open = false;
+  $('publishMask').hidden = true;
+  if (wasOpen && state.publish.returnFocusEl?.isConnected) {
+    state.publish.returnFocusEl.focus();
+  }
+  state.publish.returnFocusEl = null;
+}
+
+function applyPublishPreset(preset) {
+  if (state.publish.syncing) return;
+  const list = getPublishProtocols().filter((p) => isCoseDeliverable(p));
+  if (preset === 'all') {
+    state.publish.selected = new Set(list.map((p) => p.id));
+  } else if (preset === 'none') {
+    state.publish.selected = new Set();
+  } else {
+    state.publish.selected = new Set(list.filter((p) => p.group === preset).map((p) => p.id));
+  }
+  savePublishTargets();
+  recomputePublishDiagnostics();
+  renderPublishModal();
+}
+
+async function runMultiPublish() {
+  if (state.publish.syncing) {
+    if (!state.publish.stopping) {
+      state.publish.stopping = true;
+      renderPublishModal();
+      state.publish.abortCtrl?.abort();
+    }
+    return;
+  }
+  if (!state.publish.coseConnected) {
+    showToast('请先在浏览器中安装并授权 doocs/cose 扩展');
+    return;
+  }
+  const targets = getSelectedProtocols();
+  if (!targets.length) {
+    showToast('请先勾选至少一个发布平台');
+    return;
+  }
+
+  const rawMarkdown = $('editor').value;
+  const title = ($('titleInput').value || '').trim() || '未命名稿件';
+  const ast = parseMarkdownAst(rawMarkdown);
+  const opts = currentCompileOpts();
+  const thumb = getArticlePublicThumb();
+
+  const tasks = targets.map((protocol) => {
+    const compiled = compileForProtocol(ast, protocol, opts);
+    const safeMarkdown = protocol.format === 'html'
+      ? compileForProtocol(ast, { ...protocol, format: 'markdown' }, opts).copyText
+      : '';
+    const payload = buildCosePayload(protocol, compiled, { title, safeMarkdown, thumb });
+    return {
+      id: protocol.id,
+      platformId: payload.platformId,
+      content: payload.content,
+    };
+  });
+
+  state.publish.runStatus = {};
+  for (const t of tasks) {
+    state.publish.runStatus[t.id] = { status: 'queued', message: '等待中…', draftLink: '' };
+  }
+
+  const mySyncSeq = ++state.publish.syncSeq;
+  const abortCtrl = new AbortController();
+  state.publish.abortCtrl = abortCtrl;
+  state.publish.syncing = true;
+  state.publish.stopping = false;
+  renderPublishModal();
+
+  try {
+    const results = await coseBridge.syncMany(tasks, {
+      signal: abortCtrl.signal,
+      onProgress(item) {
+        if (mySyncSeq !== state.publish.syncSeq) return;
+        state.publish.runStatus[item.id] = {
+          status: item.status,
+          message: item.message,
+          draftLink: item.draftLink || '',
+        };
+        renderPublishModal();
+      },
+    });
+    if (mySyncSeq !== state.publish.syncSeq) return;
+    const okCount = results.filter((r) => r.status === 'done').length;
+    const failCount = results.filter((r) => r.status === 'failed').length;
+    const cancelCount = results.filter((r) => r.status === 'cancelled').length;
+    if (cancelCount > 0) {
+      showToast(`已停止同步（成功 ${okCount}，失败 ${failCount}，取消 ${cancelCount}）`, 2600);
+    } else if (failCount > 0) {
+      showToast(`同步完成：成功 ${okCount}，失败 ${failCount}`, 2600);
+    } else {
+      showToast(`已全部同步至草稿箱（${okCount} 个平台）`, 2400);
+    }
+  } finally {
+    if (mySyncSeq === state.publish.syncSeq) {
+      state.publish.syncing = false;
+      state.publish.stopping = false;
+      state.publish.abortCtrl = null;
+      renderPublishModal();
+    }
+  }
+}
+
+coseBridge.onStateChange((isConnected) => {
+  const prev = state.publish.coseConnected;
+  state.publish.coseConnected = isConnected;
+  if (!isConnected) {
+    state.publish.coseSupportedIds = null;
+    state.publish.loginStatus = {};
+  }
+  updateStatusBar();
+  if (state.view === 'plugins') renderPlugins();
+  if (state.publish.open && isConnected && !prev && !state.publish.probing) {
+    refreshCoseStatus();
+  } else if (state.publish.open) {
+    renderPublishModal();
+  }
+});
+
 function bindEvents() {
   document.querySelectorAll('.rail-btn[data-view]').forEach((b) => {
     b.addEventListener('click', () => switchView(b.dataset.view));
   });
-  document.querySelectorAll('.mini-filter').forEach((b) => {
+  document.querySelectorAll('.mini-filter[data-filter]').forEach((b) => {
     b.addEventListener('click', () => {
-      document.querySelectorAll('.mini-filter').forEach((x) => x.classList.remove('active'));
+      document.querySelectorAll('.mini-filter[data-filter]').forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
       state.filter = b.dataset.filter;
       renderSheetList();
-  if (state.view === 'profile') renderProfile();
+      if (state.view === 'profile') renderProfile();
     });
   });
 
@@ -912,10 +1394,19 @@ function bindEvents() {
     const ok = await copyPlainText($('editor').value);
     showToast(ok ? '已复制 Markdown' : '复制失败');
   });
-  $('btnOpenDoocs').addEventListener('click', () => {
+  $('btnOpenDoocs').addEventListener('click', openPublishModal);
+  $('btnClosePublish').addEventListener('click', closePublishModal);
+  $('btnCancelPublish').addEventListener('click', closePublishModal);
+  $('publishMask').addEventListener('click', (e) => { if (e.target === $('publishMask')) closePublishModal(); });
+  $('btnCheckCose').addEventListener('click', refreshCoseStatus);
+  $('btnRunPublish').addEventListener('click', runMultiPublish);
+  $('btnPubDoocs').addEventListener('click', () => {
     const doocs = state.plugins.find((p) => p.id === 'doocs-md');
-    if (doocs?.online && doocs.ui?.url) window.open(doocs.ui.url, '_blank', 'noopener');
+    if (doocs?.online && doocs.ui?.url) window.open(doocs.ui.url, '_blank', 'noopener,noreferrer');
     else showToast('Doocs (8800) 未启动');
+  });
+  document.querySelectorAll('[data-pub-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => applyPublishPreset(btn.dataset.pubPreset));
   });
 
   $('aiForm').addEventListener('submit', (e) => {
@@ -954,13 +1445,15 @@ function bindEvents() {
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); switchView('write'); togglePreview(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); $('view-write').classList.toggle('collapsed'); return; }
     if (e.key === 'Escape') {
-      if (!$('newArticleMask').hidden) closeNewArticleModal();
+      if (!$('publishMask').hidden) closePublishModal();
+      else if (!$('newArticleMask').hidden) closeNewArticleModal();
       else if (!$('paletteMask').hidden) closePalette();
       else if ($('aiDrawer').classList.contains('open')) toggleAi(false);
       return;
     }
+    const modalOpen = !$('publishMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
     const tag = document.activeElement?.tagName;
-    if (!mod && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+    if (!modalOpen && !mod && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') {
       const idx = Number(e.key) - 1;
       if (idx >= 0 && idx < VIEWS.length) switchView(VIEWS[idx]);
     }
