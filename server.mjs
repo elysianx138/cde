@@ -127,6 +127,16 @@ async function loadPlugins() {
   return plugins;
 }
 
+function extractExcerpt(md) {
+  const lines = String(md || '')
+    .replace(/^\s*<p[^>]*>[\s\S]*?<\/p>\s*/i, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^#{1,6}\s/.test(l) && !/^---+$/.test(l) && !/^【/.test(l) && !/^!\[/.test(l) && !/^参考资料/.test(l));
+  const plain = (lines[0] || '').replace(/<[^>]+>/g, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/[`>]/g, '');
+  return plain.slice(0, 90);
+}
+
 function listArticles() {
   if (!fs.existsSync(ARTICLES_DIR)) return [];
   const entries = fs.readdirSync(ARTICLES_DIR, { withFileTypes: true });
@@ -160,12 +170,20 @@ function listArticles() {
     if (!mdPath || !fs.existsSync(mdPath)) continue;
 
     const stat = fs.statSync(mdPath);
+    const raw = fs.readFileSync(mdPath, 'utf8');
+    const wordCount = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
+    const imgs = Array.isArray(manifest?.images) ? manifest.images : [];
+    const firstImg = imgs.find((im) => im && typeof im.file === 'string' && fs.existsSync(safeJoin(dir, im.file) || ''));
+
     articles.push({
       slug: entry.name,
       title: manifest?.title || entry.name,
       markdownFile: mdName,
       status: manifest?.status || (manifest ? 'ready' : 'drafting'),
-      imagesCount: Array.isArray(manifest?.images) ? manifest.images.length : 0,
+      imagesCount: imgs.length,
+      cover: firstImg ? firstImg.file : null,
+      wordCount,
+      excerpt: extractExcerpt(raw),
       hasManifest: Boolean(manifest),
       updatedAt: stat.mtime.toISOString(),
     });
@@ -349,9 +367,31 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname.startsWith('/api/articles/')) {
-      const slug = decodeURIComponent(pathname.slice('/api/articles/'.length));
+      const rest = pathname.slice('/api/articles/'.length);
+      const parts = rest.split('/').map((p) => decodeURIComponent(p));
+      const slug = parts[0];
       if (!slug || slug.includes('..') || slug.includes('/') || slug.includes('\\')) {
         return sendJson(res, 400, { error: 'Invalid slug' });
+      }
+      // Serve safe local article images: GET /api/articles/:slug/asset/:file
+      if (req.method === 'GET' && parts[1] === 'asset' && parts.length >= 3) {
+        const fileName = parts.slice(2).join('/');
+        const dir = safeJoin(ARTICLES_DIR, slug);
+        const filePath = dir ? safeJoin(dir, fileName) : null;
+        if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+          res.writeHead(404);
+          return res.end('Not Found');
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        if (!['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg'].includes(ext)) {
+          res.writeHead(403);
+          return res.end('Forbidden');
+        }
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+          'Cache-Control': 'max-age=300',
+        });
+        return fs.createReadStream(filePath).pipe(res);
       }
       if (req.method === 'GET') {
         const article = readArticle(slug);

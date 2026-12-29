@@ -11,6 +11,10 @@
     "args": [],
     "env": {}
   },
+  "ui": {
+    "tabTitle": "热点",
+    "url": "http://127.0.0.1:8080"
+  },
   "hooks": {
     "before_topic": ["get_trending_news", "search_news"]
   }
