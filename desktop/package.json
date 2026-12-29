@@ -43,6 +43,14 @@
         "to": "kernel/plugins"
       },
       {
+        "from": "../protocols",
+        "to": "kernel/protocols"
+      },
+      {
+        "from": "../fixtures",
+        "to": "kernel/fixtures"
+      },
+      {
         "from": "../assets",
         "to": "kernel/assets"
       }

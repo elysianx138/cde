@@ -1,0 +1,23 @@
+{
+  "id": "wangyihao",
+  "name": "网易号",
+  "group": "media",
+  "coseId": "wangyihao",
+  "format": "html",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": true,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "minimal",
+    "linkMode": "plain",
+    "tableMode": "flatten",
+    "codeMode": "pre"
+  },
+  "quirks": [
+    "独立标题框，正文需去重 H1",
+    "剥离 <section>/<figure> 与复杂表格，统一降级为语义段落"
+  ]
+}

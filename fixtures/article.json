@@ -1,0 +1,13 @@
+{
+  "slug": "kitchen-sink",
+  "title": "CDE 跨平台排版基准测试稿（Acid Test）",
+  "status": "drafting",
+  "markdown": "kitchen-sink.md",
+  "images": [
+    {
+      "placeholder": "【此处插入图片：基准测试配图】",
+      "file": "sample-cover.svg",
+      "caption": "CDE 基准测试本地配图（用于验证预览显示与剪贴板防泄露占位）"
+    }
+  ]
+}

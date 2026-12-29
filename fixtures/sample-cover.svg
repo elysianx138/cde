@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" role="img" aria-label="CDE Acid Test Sample">
+  <rect width="640" height="360" rx="12" fill="#09090b"/>
+  <rect x="0.75" y="0.75" width="638.5" height="358.5" rx="11.25" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+  <line x1="0" y1="64" x2="640" y2="64" stroke="#ffffff" stroke-opacity="0.08" stroke-width="1"/>
+  <text x="32" y="40" font-family="Consolas, monospace" font-size="13" fill="#71717a" letter-spacing="1">CDE · ACID TEST FIXTURE · 16:9</text>
+  <text x="32" y="180" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="34" font-weight="700" fill="#fafafa">Single Source, Zero Breakage</text>
+  <text x="32" y="220" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" fill="#a1a1aa">内置全要素基准测试配图 · 用于校验各平台插图与图注兼容性</text>
+  <rect x="32" y="280" width="44" height="6" fill="#0a84ff"/>
+</svg>

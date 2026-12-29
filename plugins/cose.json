@@ -1,0 +1,17 @@
+{
+  "id": "doocs-cose",
+  "name": "doocs/cose 多平台同步",
+  "slot": "publish",
+  "transport": "mcp",
+  "default": false,
+  "repo": "https://github.com/doocs/cose",
+  "description": "External browser extension & MCP server for one-click syncing articles to domestic media & developer platforms.",
+  "mcp": {
+    "command": "cose-mcp",
+    "args": [],
+    "env": {}
+  },
+  "hooks": {
+    "after_draft": ["sync_article"]
+  }
+}

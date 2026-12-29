@@ -111,13 +111,13 @@
 
             <aside class="preview-pane" id="previewPane" hidden>
               <div class="pv-bar">
-                <div class="pv-tabs" role="tablist" aria-label="目标平台预览">
-                  <button class="pv-tab active" data-platform="wechat" type="button" role="tab" aria-selected="true">公众号</button>
-                  <button class="pv-tab" data-platform="xhs" type="button" role="tab" aria-selected="false">小红书</button>
-                  <button class="pv-tab" data-platform="x" type="button" role="tab" aria-selected="false">𝕏</button>
+                <select class="pv-select" id="pvPlatform" aria-label="目标平台协议"></select>
+                <div class="pv-actions">
+                  <button class="pv-copy pv-ghost" id="btnAcidTest" type="button" title="加载内置全要素基准测试稿">基准稿</button>
+                  <button class="pv-copy" id="btnCopyPlatform" type="button">复制适配</button>
                 </div>
-                <button class="pv-copy" id="btnCopyPlatform" type="button">复制排版</button>
               </div>
+              <div class="pv-note" id="pvNote" hidden></div>
               <div class="pv-stage" id="pvStage">
                 <div class="phone-frame" id="previewCard"></div>
               </div>

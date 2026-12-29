@@ -1,0 +1,24 @@
+{
+  "id": "baijiahao",
+  "name": "百家号",
+  "group": "media",
+  "coseId": "baijiahao",
+  "format": "html",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": true,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "minimal",
+    "linkMode": "plain",
+    "tableMode": "flatten",
+    "codeMode": "pre"
+  },
+  "quirks": [
+    "UEditor iframe 编辑器：需扁平化 <section>/<figure> 并显式段落间距",
+    "复杂表格易错位，默认降级为清晰文本行",
+    "出站外链降级为纯文本"
+  ]
+}

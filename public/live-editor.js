@@ -146,11 +146,15 @@ function renderInlineLive(nodes) {
 function resolveLocalAsset(placeholder, opts = {}) {
   const images = Array.isArray(opts.manifest?.images) ? opts.manifest.images : [];
   const hit = images.find((im) => im && im.placeholder === placeholder && im.file);
-  if (!hit || !opts.slug) return null;
+  if (!hit) return null;
+  const url = opts.assetBaseUrl
+    ? `${opts.assetBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(hit.file)}`
+    : (opts.slug ? assetUrl(opts.slug, hit.file) : '');
+  if (!url) return null;
   return {
     file: hit.file,
     caption: hit.caption || '',
-    url: assetUrl(opts.slug, hit.file),
+    url,
   };
 }
 

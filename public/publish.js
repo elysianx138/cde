@@ -36,7 +36,7 @@ export function esc(s) {
 export function sanitizeUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  if (s.startsWith('/api/articles/')) return s;
+  if (s.startsWith('/api/articles/') || s.startsWith('/api/fixture/asset/')) return s;
   try {
     const parsed = new URL(s);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -49,7 +49,18 @@ export function sanitizeUrl(raw) {
 }
 
 export function isLocalAssetUrl(url) {
-  return String(url || '').trim().startsWith('/api/articles/');
+  const s = String(url || '').trim();
+  const lower = s.toLowerCase();
+  if (lower.startsWith('/api/articles/') || lower.startsWith('/api/fixture/asset/')) return true;
+  try {
+    const parsed = new URL(s);
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1' || host === '0.0.0.0';
+    const p = parsed.pathname.toLowerCase();
+    return isLoopback && (p.startsWith('/api/articles/') || p.startsWith('/api/fixture/asset/'));
+  } catch {
+    return false;
+  }
 }
 
 export function assetUrl(slug, file) {
@@ -135,9 +146,9 @@ export function parseMarkdownAst(rawMd) {
       continue;
     }
 
-    // Fenced code block (supports info strings with attributes/spaces/symbols, e.g. ```js title="a" or ```c#)
+    // Fenced code block (CommonMark: backtick info-string cannot contain backticks)
     const fence = t.match(/^(`{3,}|~{3,})([^\n]*)$/);
-    if (fence) {
+    if (fence && !(fence[1][0] === '`' && fence[2].includes('`'))) {
       const marker = fence[1];
       const fenceChar = marker[0];
       const fenceLen = marker.length;
@@ -252,10 +263,13 @@ function resolveLocalImage(placeholder, opts = {}) {
   const images = Array.isArray(opts.manifest?.images) ? opts.manifest.images : [];
   const hit = images.find((im) => im && im.placeholder === placeholder && im.file);
   if (!hit) return null;
+  const url = opts.assetBaseUrl
+    ? `${opts.assetBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(hit.file)}`
+    : (opts.slug ? assetUrl(opts.slug, hit.file) : '');
   return {
     file: hit.file,
     caption: hit.caption || '',
-    url: opts.slug ? assetUrl(opts.slug, hit.file) : '',
+    url,
   };
 }
 
@@ -462,7 +476,7 @@ function splitLongTextByChars(text, maxChars) {
 
 /* 2. Xiaohongshu 3:4 Card Emitter */
 export function renderXhsCards(ast, opts = {}) {
-  const MAX_CARD_CHARS = 210;
+  const MAX_CARD_CHARS = Number(opts.maxCardChars) > 40 ? Number(opts.maxCardChars) : 210;
   const cards = [];
   let coverTitle = opts.title || '未命名笔记';
   const bodyBlocks = [];
@@ -641,8 +655,9 @@ function splitLongTextForX(text, maxWeight) {
   return parts;
 }
 
-export function renderXThread(ast) {
-  const maxBody = 266;
+export function renderXThread(ast, opts = {}) {
+  const maxWeighted = Number(opts.maxWeightedChars) >= 60 ? Number(opts.maxWeightedChars) : 280;
+  const maxBody = Math.max(40, maxWeighted - 14);
   const chunks = [];
 
   for (const b of ast) {
@@ -692,9 +707,10 @@ export function renderXThread(ast) {
   });
 }
 
-export function renderXThreadPreviewHtml(posts) {
+export function renderXThreadPreviewHtml(posts, opts = {}) {
   const t = DEFAULT_STYLE;
   const safeFont = t.font.replaceAll('"', "'");
+  const maxWeighted = Number(opts.maxWeightedChars) >= 60 ? Number(opts.maxWeightedChars) : 280;
   if (!posts.length) {
     return '<div class="empty-line" style="padding:24px;text-align:center;">输入正文后自动切分为 𝕏 Thread。</div>';
   }
@@ -703,7 +719,7 @@ export function renderXThreadPreviewHtml(posts) {
       ${i > 0 ? `<span class="x-line" style="background:${t.border};" aria-hidden="true"></span>` : ''}
       <div class="x-post-head">
         <span class="x-post-idx" style="color:${t.accent};">${p.index} / ${p.total}</span>
-        <span class="x-post-len ${p.weight > 280 ? 'over' : ''}">${p.weight} / 280</span>
+        <span class="x-post-len ${p.weight > maxWeighted ? 'over' : ''}">${p.weight} / ${maxWeighted}</span>
       </div>
       <div class="x-post-body" style="color:${t.text};">${esc(p.text)}</div>
     </article>`).join('');

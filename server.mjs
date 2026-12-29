@@ -11,6 +11,8 @@ const PORT = Number(process.env.CDE_PORT || 8820);
 const HOST = process.env.CDE_HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PLUGINS_DIR = path.join(__dirname, 'plugins');
+const PROTOCOLS_DIR = path.join(__dirname, 'protocols');
+const FIXTURES_DIR = path.join(__dirname, 'fixtures');
 const LOGO_PATH = path.join(__dirname, 'assets', 'logo.svg');
 const WORKSPACE_ROOT = process.env.CDE_WORKSPACE
   ? path.resolve(process.env.CDE_WORKSPACE)
@@ -27,6 +29,7 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
   '.ico': 'image/x-icon',
 };
 
@@ -275,6 +278,58 @@ function saveArticle(slug, content, title, initialStatus = null) {
   };
 }
 
+const GROUP_ORDER = { media: 0, blog: 1, social: 2 };
+
+function loadProtocols() {
+  if (!fs.existsSync(PROTOCOLS_DIR)) return [];
+  const files = fs.readdirSync(PROTOCOLS_DIR).filter((f) => f.endsWith('.json')).sort();
+  const protocols = [];
+  for (const file of files) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(PROTOCOLS_DIR, file), 'utf8'));
+      if (typeof manifest.id === 'string' && typeof manifest.name === 'string') {
+        protocols.push({ ...manifest, file });
+      }
+    } catch {
+      // Skip malformed protocol manifest safely.
+    }
+  }
+  protocols.sort((a, b) => {
+    if (a.id === 'wechat') return -1;
+    if (b.id === 'wechat') return 1;
+    const ga = GROUP_ORDER[a.group] ?? 9;
+    const gb = GROUP_ORDER[b.group] ?? 9;
+    if (ga !== gb) return ga - gb;
+    return a.id.localeCompare(b.id);
+  });
+  return protocols;
+}
+
+function readKitchenSinkFixture() {
+  const mdPath = safeJoin(FIXTURES_DIR, 'kitchen-sink.md');
+  const manifestPath = safeJoin(FIXTURES_DIR, 'article.json');
+  if (!mdPath || !fs.existsSync(mdPath)) return null;
+  let manifest = null;
+  if (manifestPath && fs.existsSync(manifestPath)) {
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch {
+      manifest = null;
+    }
+  }
+  const content = fs.readFileSync(mdPath, 'utf8');
+  return {
+    slug: 'kitchen-sink',
+    title: manifest?.title || 'CDE 跨平台排版基准测试稿（Acid Test）',
+    markdownFile: 'kitchen-sink.md',
+    status: 'drafting',
+    manifest,
+    content,
+    isFixture: true,
+    assetBaseUrl: '/api/fixture/asset',
+  };
+}
+
 function listStyleProfiles() {
   const profiles = [];
   const localGuide = path.join(WORKSPACE_ROOT, '文章接手文档.md');
@@ -433,6 +488,46 @@ const server = http.createServer(async (req, res) => {
         if (!saved) return sendJson(res, 400, { error: 'Save failed' });
         return sendJson(res, 200, { article: saved });
       }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/protocols') {
+      return sendJson(res, 200, { protocols: loadProtocols() });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/fixture/kitchen-sink') {
+      const article = readKitchenSinkFixture();
+      if (!article) return sendJson(res, 404, { error: 'Fixture not found' });
+      return sendJson(res, 200, { article });
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/fixture/asset/')) {
+      const rawName = pathname.slice('/api/fixture/asset/'.length);
+      let fileName;
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid URL encoding' });
+      }
+      const filePath = safeJoin(FIXTURES_DIR, fileName);
+      if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        return res.end('Not Found');
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      if (!['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg'].includes(ext)) {
+        res.writeHead(403);
+        return res.end('Forbidden');
+      }
+      const headers = {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (ext === '.svg') {
+        headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+      }
+      res.writeHead(200, headers);
+      return fs.createReadStream(filePath).pipe(res);
     }
 
     if (req.method === 'GET' && pathname === '/api/styles') {

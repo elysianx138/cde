@@ -1,0 +1,23 @@
+{
+  "id": "juejin",
+  "name": "掘金",
+  "group": "blog",
+  "coseId": "juejin",
+  "format": "markdown",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": true,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "none",
+    "linkMode": "keep",
+    "tableMode": "keep",
+    "codeMode": "fenced"
+  },
+  "quirks": [
+    "原生支持标准 Markdown（含表格、围栏代码块与外链）",
+    "独立标题输入框，正文默认去重首个 H1"
+  ]
+}

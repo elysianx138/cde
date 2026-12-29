@@ -1,0 +1,24 @@
+{
+  "id": "sohu",
+  "name": "搜狐号",
+  "group": "media",
+  "coseId": "sohu",
+  "format": "html",
+  "delivery": ["clipboard", "cose"],
+  "verified": false,
+  "verifiedAt": "2026-12-29",
+  "capabilities": {
+    "dropLeadingH1": true,
+    "allowSection": false,
+    "allowFigure": false,
+    "styleMode": "minimal",
+    "linkMode": "plain",
+    "tableMode": "keep",
+    "codeMode": "pre"
+  },
+  "quirks": [
+    "独立标题框，正文保留 H1 会导致重复标题",
+    "富文本清洗器易剥离 <section>/<figure>/<figcaption> 与复杂 border/padding 样式",
+    "出站外链默认转为纯文本避免被吞或审核驳回"
+  ]
+}
