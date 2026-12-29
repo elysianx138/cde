@@ -267,6 +267,50 @@
     </form>
   </div>
 
+  <!-- Multi-Platform Publish Modal (COSE Extension + Protocol Compiler) -->
+  <div class="palette-mask" id="publishMask" hidden>
+    <div class="pub-modal" role="dialog" aria-modal="true" aria-labelledby="pubModalTitle">
+      <header class="pub-head">
+        <div class="pub-title-wrap">
+          <h2 id="pubModalTitle">多平台发布</h2>
+          <span class="pub-article" id="pubArticleTitle">—</span>
+        </div>
+        <button class="tb-icon" id="btnClosePublish" type="button" title="关闭 (Esc)" aria-label="关闭">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+
+      <div class="pub-engine" id="pubCoseBar"></div>
+
+      <div class="pub-bar">
+        <div class="pub-presets">
+          <button class="pub-preset" data-pub-preset="media" type="button">主流媒体</button>
+          <button class="pub-preset" data-pub-preset="blog" type="button">技术博客</button>
+          <button class="pub-preset" data-pub-preset="all" type="button">全选</button>
+          <button class="pub-preset" data-pub-preset="none" type="button">清空</button>
+        </div>
+        <div class="pub-bar-right">
+          <span class="pub-count" id="pubSelectedCount">已选 0 个平台</span>
+          <button class="pub-link-btn" id="btnCheckCose" type="button">重新检测</button>
+        </div>
+      </div>
+
+      <div class="pub-list" id="pubPlatformList"></div>
+      <div class="pub-notice" id="pubNotice" hidden></div>
+
+      <footer class="pub-foot">
+        <div class="pub-foot-left">
+          <button class="pub-link-btn" id="btnPubDoocs" type="button" hidden>打开 Doocs MD</button>
+          <span class="pub-hint">按各平台协议自动编译降级</span>
+        </div>
+        <div class="pub-foot-right">
+          <button class="tb-btn" id="btnCancelPublish" type="button">关闭</button>
+          <button class="tb-btn primary" id="btnRunPublish" type="button">一键发布</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
   <div class="toast" id="toast" hidden></div>
 
   <script type="module" src="/app.js"></script>

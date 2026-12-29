@@ -8,6 +8,13 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  buildCosePayload,
+  createCoseBridge,
+  extractPlainDesc,
+  safeExternalUrl,
+  safePublicThumb,
+} from '../public/cose-bridge.js';
+import {
   VALID_CODE_MODES,
   VALID_LINK_MODES,
   VALID_PROTOCOL_FORMATS,
@@ -131,11 +138,12 @@ test('package.json maintains zero external dependencies', () => {
   assert.ok(pkg.scripts?.test, 'package.json must define test script');
 });
 
-test('server.mjs, public/app.js, public/publish.js, public/protocol-compiler.js, and public/live-editor.js pass syntax check', () => {
+test('server.mjs, public/app.js, public/publish.js, public/protocol-compiler.js, public/cose-bridge.js, and public/live-editor.js pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'protocol-compiler.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'cose-bridge.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
 });
 
@@ -517,6 +525,230 @@ test('protocols/*.json satisfy schema and pass Acid Test conformance suite acros
   const threadCheck = checkProtocolConformance(compiledThread, shortThreadProto);
   assert.equal(threadCheck.ok, true, `custom thread maxWeightedChars failed: ${threadCheck.violations.join('; ')}`);
   assert.ok(!compiledThread.posts[0].text.includes('CDE 跨平台排版基准测试稿'), 'thread must honor dropLeadingH1');
+});
+
+test('cose-bridge.js builds protocol-compiled payloads and speaks COSE window.postMessage bridge safely', async () => {
+  // 1. URL & thumb sanitization
+  assert.equal(safeExternalUrl('https://mp.weixin.qq.com/cgi-bin/appmsg'), 'https://mp.weixin.qq.com/cgi-bin/appmsg');
+  assert.equal(safeExternalUrl('javascript:alert(1)'), '');
+  assert.equal(safePublicThumb('http://127.0.0.1:8820/api/articles/a/asset/cover.png'), '');
+  assert.equal(safePublicThumb('http://127.0.0.1:8820/cover.png'), '');
+  assert.equal(safePublicThumb('http://localhost:8080/x.png'), '');
+  assert.equal(safePublicThumb('http://[::1]:8820/x.png'), '');
+  assert.equal(safePublicThumb('http://0.0.0.0/x.png'), '');
+  assert.equal(safePublicThumb('https://cdn.example.com/cover.png'), 'https://cdn.example.com/cover.png');
+  assert.ok(!extractPlainDesc('# 标题\n\n**加粗** [链接](https://example.com)').includes('**'));
+
+  // 2. Protocol-compiled COSE payloads across all 10 protocols
+  const md = fs.readFileSync(path.join(ROOT, 'fixtures', 'kitchen-sink.md'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'article.json'), 'utf8'));
+  const ast = parseMarkdownAst(md);
+  const opts = { slug: null, title: manifest.title, manifest, assetBaseUrl: '/api/fixture/asset' };
+
+  for (const file of fs.readdirSync(path.join(ROOT, 'protocols')).filter((f) => f.endsWith('.json')).sort()) {
+    const proto = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', file), 'utf8'));
+    const compiled = compileForProtocol(ast, proto, opts);
+    const safeMarkdown = proto.format === 'html'
+      ? compileForProtocol(ast, { ...proto, format: 'markdown' }, opts).copyText
+      : '';
+    const payload = buildCosePayload(proto, compiled, {
+      title: manifest.title,
+      safeMarkdown,
+      thumb: 'http://127.0.0.1:8820/api/fixture/asset/sample-cover.svg',
+    });
+    assert.equal(payload.platformId, proto.coseId || proto.id);
+    for (const key of ['title', 'body', 'markdown', 'wechatHtml', 'desc', 'thumb']) {
+      assert.equal(typeof payload.content[key], 'string', `${file}: content.${key} must be string`);
+    }
+    assert.equal(payload.content.thumb, '', `${file}: local loopback thumb must be stripped`);
+    assert.ok(!payload.content.markdown.includes('/api/fixture/asset/'), `${file}: content.markdown must not leak local fixture URLs`);
+    if (proto.id === 'wechat') {
+      assert.ok(payload.content.wechatHtml.includes('<section'), 'wechat payload must carry rich wechatHtml');
+    }
+    if (proto.id === 'sohu') {
+      assert.equal(payload.content.wechatHtml, '', 'sohu should not populate wechatHtml');
+      assert.ok(!/<section\b/i.test(payload.content.body), 'sohu body must be flattened');
+    }
+    if (proto.id === 'baijiahao') {
+      assert.ok(payload.content.wechatHtml.length > 0 && !/<section\b/i.test(payload.content.wechatHtml), 'baijiahao wechatHtml must carry flattened HTML');
+    }
+    if (proto.id === 'juejin') {
+      assert.ok(!payload.content.markdown.startsWith('# '), 'juejin markdown must drop leading H1');
+    }
+    if (proto.id === 'x') {
+      assert.equal(payload.platformId, 'twitter', 'x protocol must map to COSE platformId twitter');
+      assert.ok(payload.content.markdown.includes('1/'), 'twitter payload must contain thread text');
+    }
+  }
+
+  // 3. Bridge postMessage lifecycle with mock window
+  function createMockWindow(origin = 'http://127.0.0.1:8820') {
+    const listeners = new Map();
+    const sent = [];
+    let responder = null;
+    const win = {
+      location: { origin },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch(type, event) {
+        for (const fn of listeners.get(type) || []) fn(event);
+      },
+      postMessage(msg, targetOrigin) {
+        sent.push({ msg, targetOrigin });
+        if (responder) responder(msg, targetOrigin);
+      },
+      setResponder(fn) { responder = fn; },
+      sent,
+    };
+    return win;
+  }
+
+  // 3a. Offline probe times out cleanly
+  const offlineWin = createMockWindow();
+  const offlineBridge = createCoseBridge(offlineWin);
+  const offProbe = await offlineBridge.probe({ timeoutMs: 40 });
+  assert.equal(offProbe.connected, false);
+  offlineBridge.destroy();
+
+  // 3b. Connected probe, origin guard, status check, sequential syncMany, XSS draftLink guard, and abort
+  const win = createMockWindow();
+  const bridge = createCoseBridge(win);
+  const stateChanges = [];
+  bridge.onStateChange((v) => stateChanges.push(v));
+
+  win.setResponder((msg) => {
+    if (msg.source !== 'cose-page') return;
+    // Inject a spoofed cross-origin response first — bridge MUST ignore it
+    win.dispatch('message', {
+      source: win,
+      origin: 'https://evil.example',
+      data: { source: 'cose-extension', requestId: msg.requestId, result: { platforms: [{ id: 'evil' }] } },
+    });
+
+    if (msg.type === 'GET_PLATFORMS') {
+      queueMicrotask(() => win.dispatch('message', {
+        source: win,
+        origin: win.location.origin,
+        data: { source: 'cose-extension', requestId: msg.requestId, result: { platforms: [{ id: 'wechat' }, { id: 'zhihu' }] } },
+      }));
+    } else if (msg.type === 'CHECK_PLATFORM_STATUS') {
+      queueMicrotask(() => win.dispatch('message', {
+        source: win,
+        origin: win.location.origin,
+        data: {
+          source: 'cose-extension',
+          requestId: msg.requestId,
+          result: { status: { wechat: { loggedIn: true, username: '测试号' }, zhihu: { loggedIn: false } } },
+        },
+      }));
+    } else if (msg.type === 'START_SYNC_BATCH') {
+      queueMicrotask(() => win.dispatch('message', {
+        source: win,
+        origin: win.location.origin,
+        data: { source: 'cose-extension', requestId: msg.requestId, result: { success: true } },
+      }));
+    } else if (msg.type === 'SYNC_TO_PLATFORM') {
+      const pid = msg.payload.platformId;
+      queueMicrotask(() => win.dispatch('message', {
+        source: win,
+        origin: win.location.origin,
+        data: {
+          source: 'cose-extension',
+          requestId: msg.requestId,
+          result: pid === 'wechat'
+            ? { success: true, draftLink: 'https://mp.weixin.qq.com/cgi-bin/appmsg?id=1' }
+            : pid === 'sohu'
+              ? { success: true, draftLink: 'javascript:alert(1)' }
+              : { success: false, message: '未登录知乎' },
+        },
+      }));
+    }
+  });
+
+  const probed = await bridge.probe({ timeoutMs: 200 });
+  assert.equal(probed.connected, true);
+  assert.equal(probed.platforms.length, 2);
+
+  const statuses = await bridge.checkStatuses(['wechat', 'zhihu']);
+  assert.equal(statuses.ok, true);
+  assert.equal(statuses.status.wechat.username, '测试号');
+
+  const events = [];
+  const syncRes = await bridge.syncMany([
+    { id: 'wechat', platformId: 'wechat', content: { title: 't', body: '<p>a</p>', markdown: 'a', wechatHtml: '<p>a</p>', desc: '', thumb: '' } },
+    { id: 'sohu', platformId: 'sohu', content: { title: 't', body: '<p>a</p>', markdown: 'a', wechatHtml: '', desc: '', thumb: '' } },
+    { id: 'zhihu', platformId: 'zhihu', content: { title: 't', body: '<p>a</p>', markdown: 'a', wechatHtml: '', desc: '', thumb: '' } },
+  ], { onProgress: (e) => events.push(`${e.id}:${e.status}`) });
+
+  assert.equal(syncRes.length, 3);
+  assert.equal(syncRes[0].status, 'done');
+  assert.equal(syncRes[0].draftLink, 'https://mp.weixin.qq.com/cgi-bin/appmsg?id=1');
+  assert.equal(syncRes[1].status, 'done');
+  assert.equal(syncRes[1].draftLink, '', 'javascript: draftLink must be stripped');
+  assert.equal(syncRes[2].status, 'failed');
+  assert.equal(syncRes[2].message, '未登录知乎');
+  assert.deepEqual(events, [
+    'wechat:syncing', 'wechat:done',
+    'sohu:syncing', 'sohu:done',
+    'zhihu:syncing', 'zhihu:failed',
+  ]);
+  assert.equal(win.sent.filter((s) => s.msg.type === 'START_SYNC_BATCH').length, 1, 'START_SYNC_BATCH must fire once per batch');
+
+  // 3c. Revocation flips connected state to false immediately
+  win.dispatch('cose-access-revoked', {});
+  assert.equal(bridge.isAvailable(), false);
+  assert.equal(stateChanges.at(-1), false);
+
+  // 3d. In-flight AbortSignal rejects immediately without waiting for perPlatformTimeoutMs
+  win.dispatch('cose-ready', {});
+  win.setResponder((msg) => {
+    if (msg.type === 'START_SYNC_BATCH') {
+      queueMicrotask(() => win.dispatch('message', {
+        source: win,
+        origin: win.location.origin,
+        data: { source: 'cose-extension', requestId: msg.requestId, result: { success: true } },
+      }));
+    }
+    // Intentionally never reply to SYNC_TO_PLATFORM to simulate hung extension tab
+  });
+  const inflightAc = new AbortController();
+  const t0 = Date.now();
+  setTimeout(() => inflightAc.abort(), 25);
+  const inflightRes = await bridge.syncMany([
+    { id: 'wechat', platformId: 'wechat', content: { title: 't', body: '', markdown: '', wechatHtml: '', desc: '', thumb: '' } },
+    { id: 'sohu', platformId: 'sohu', content: { title: 't', body: '', markdown: '', wechatHtml: '', desc: '', thumb: '' } },
+  ], { signal: inflightAc.signal, perPlatformTimeoutMs: 30000 });
+  assert.ok(Date.now() - t0 < 2000, 'in-flight syncMany must abort immediately');
+  assert.deepEqual(inflightRes.map((r) => r.status), ['cancelled', 'cancelled']);
+
+  // 3e. Mid-sync cose-access-revoked short-circuits remaining platforms without posting them
+  win.sent.length = 0;
+  win.setResponder((msg) => {
+    if (msg.type === 'START_SYNC_BATCH') {
+      queueMicrotask(() => win.dispatch('message', {
+        source: win,
+        origin: win.location.origin,
+        data: { source: 'cose-extension', requestId: msg.requestId, result: { success: true } },
+      }));
+    } else if (msg.type === 'SYNC_TO_PLATFORM') {
+      queueMicrotask(() => win.dispatch('cose-access-revoked', {}));
+    }
+  });
+  const tRev = Date.now();
+  const revokedRes = await bridge.syncMany([
+    { id: 'wechat', platformId: 'wechat', content: { title: 't', body: '', markdown: '', wechatHtml: '', desc: '', thumb: '' } },
+    { id: 'zhihu', platformId: 'zhihu', content: { title: 't', body: '', markdown: '', wechatHtml: '', desc: '', thumb: '' } },
+  ], { perPlatformTimeoutMs: 30000 });
+  assert.ok(Date.now() - tRev < 2000, 'revocation mid-sync must short-circuit remaining platforms immediately');
+  assert.deepEqual(revokedRes.map((r) => r.status), ['failed', 'failed']);
+  assert.equal(win.sent.filter((s) => s.msg.type === 'SYNC_TO_PLATFORM').length, 1, 'must not dispatch second platform after revocation');
+
+  bridge.destroy();
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {
