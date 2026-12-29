@@ -1480,6 +1480,11 @@ kbd {
   font-weight: 500;
 }
 .pub-state a:hover { text-decoration: underline; }
+.pub-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .pub-copy-btn {
   border: 1px solid var(--line);
   background: var(--surface);
@@ -1490,7 +1495,8 @@ kbd {
   cursor: pointer;
   white-space: nowrap;
 }
-.pub-copy-btn:hover { border-color: var(--t3); color: var(--t1); }
+.pub-copy-btn:hover:not(:disabled) { border-color: var(--t3); color: var(--t1); }
+.pub-copy-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .pub-copy-btn.copied { border-color: rgba(24, 128, 56, 0.35); color: var(--green); }
 .pub-notice {
   padding: 8px 16px;

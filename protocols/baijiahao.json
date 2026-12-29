@@ -4,7 +4,7 @@
   "group": "media",
   "coseId": "baijiahao",
   "format": "html",
-  "delivery": ["clipboard", "cose"],
+  "delivery": ["clipboard", "cose", "desktop"],
   "verified": false,
   "verifiedAt": "2026-12-29",
   "capabilities": {
@@ -15,6 +15,16 @@
     "linkMode": "plain",
     "tableMode": "flatten",
     "codeMode": "pre"
+  },
+  "desktop": {
+    "loginUrl": "https://baijiahao.baidu.com/",
+    "publishUrl": "https://baijiahao.baidu.com/builder/rc/edit?type=news",
+    "cookieDomains": ["baijiahao.baidu.com", "baidu.com"],
+    "authCookies": ["BDUSS", "BDUSS_BFESS"],
+    "loginUrlHints": ["passport.baidu.com", "/login", "/builder/theme/bjh/login"],
+    "titleSelectors": [".client_components_titleInput [contenteditable=\"true\"]", "[class*=\"titleInput\"] [contenteditable=\"true\"]", "textarea[placeholder*=\"标题\"]", "input[placeholder*=\"标题\"]"],
+    "bodySelectors": ["iframe#ueditor_0", "iframe[id^=\"ueditor\"]", ".edui-editor-iframeholder iframe", "[contenteditable=\"true\"]"],
+    "pasteMode": "html"
   },
   "quirks": [
     "UEditor iframe 编辑器：需扁平化 <section>/<figure> 并显式段落间距",

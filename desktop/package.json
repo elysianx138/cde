@@ -26,6 +26,9 @@
     },
     "files": [
       "main.mjs",
+      "preload.cjs",
+      "publisher.mjs",
+      "publisher-core.mjs",
       "package.json",
       "build/icon.png"
     ],

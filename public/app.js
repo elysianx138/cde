@@ -24,6 +24,7 @@ function loadSavedPublishTargets() {
 }
 
 const coseBridge = createCoseBridge(window);
+const desktopBridge = window.cdeDesktop?.isDesktop ? window.cdeDesktop : null;
 
 const state = {
   view: 'write',
@@ -46,15 +47,19 @@ const state = {
   heatSelectedDay: null,
   publish: {
     open: false,
+    engine: desktopBridge ? 'desktop' : 'cose',
     selected: loadSavedPublishTargets(),
     coseConnected: coseBridge.isAvailable(),
     coseSupportedIds: null,
+    desktopSupportedIds: null,
+    desktopStatus: {},
     probing: false,
     checkingLogins: false,
     loginStatus: {},
     syncing: false,
     stopping: false,
     abortCtrl: null,
+    unsubDesktopProgress: null,
     runStatus: {},
     copiedIds: new Set(),
     localImages: 0,
@@ -846,7 +851,7 @@ function buildCommands() {
     { label: '切换实时预览 / 源码模式', grp: '操作', key: 'Ctrl E', run: () => { switchView('write'); toggleEditorMode(); } },
     { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
     { label: '打开排版基准测试稿（Acid Test）', grp: '操作', key: '', run: openAcidTestFixture },
-    { label: '多平台发布 (COSE)', grp: '操作', key: '', run: openPublishModal },
+    { label: isDesktopMode() ? '多平台发布 (桌面内置)' : '多平台发布 (COSE)', grp: '操作', key: '', run: openPublishModal },
     { label: '收起 / 展开稿件列表', grp: '操作', key: 'Ctrl B', run: () => $('view-write').classList.toggle('collapsed') },
     { label: '打开 / 收起 AI 对话', grp: '操作', key: 'Ctrl J', run: () => toggleAi() },
     { label: '复制 Markdown', grp: '操作', key: '', run: () => $('btnCopyMd').click() },
@@ -892,12 +897,27 @@ function openPalette() {
 
 function closePalette() { $('paletteMask').hidden = true; }
 
-/* Multi-Platform Publish Modal (COSE Extension + Declarative Protocol Compiler) */
+/* Multi-Platform Publish Modal (Desktop Native Engine + Browser COSE Extension) */
 function getPublishProtocols() {
   return state.protocols.length ? state.protocols : [FALLBACK_PROTOCOL];
 }
 
-function isCoseDeliverable(protocol) {
+function isDesktopMode() {
+  return Boolean(desktopBridge);
+}
+
+function isAutoDeliverable(protocol) {
+  if (isDesktopMode()) {
+    if (Array.isArray(protocol.delivery) && !protocol.delivery.includes('desktop')) {
+      return false;
+    }
+    if (!protocol.desktop) return false;
+    const supported = state.publish.desktopSupportedIds;
+    if (supported instanceof Set && supported.size > 0) {
+      return supported.has(protocol.id);
+    }
+    return true;
+  }
   if (Array.isArray(protocol.delivery) && !protocol.delivery.includes('cose')) {
     return false;
   }
@@ -908,6 +928,10 @@ function isCoseDeliverable(protocol) {
   return true;
 }
 
+function isPublishEngineReady() {
+  return isDesktopMode() ? true : state.publish.coseConnected;
+}
+
 function savePublishTargets() {
   try {
     localStorage.setItem('cde.publishTargets', JSON.stringify(Array.from(state.publish.selected)));
@@ -915,7 +939,7 @@ function savePublishTargets() {
 }
 
 function getSelectedProtocols() {
-  return getPublishProtocols().filter((p) => isCoseDeliverable(p) && state.publish.selected.has(p.id));
+  return getPublishProtocols().filter((p) => isAutoDeliverable(p) && state.publish.selected.has(p.id));
 }
 
 function getArticlePublicThumb() {
@@ -951,23 +975,31 @@ function recomputePublishDiagnostics() {
 }
 
 function formatRowStatusHtml(protocol) {
-  if (!isCoseDeliverable(protocol)) {
+  if (!isAutoDeliverable(protocol)) {
     return '<span class="pub-state">仅剪贴板复制</span>';
   }
 
   const run = state.publish.runStatus[protocol.id];
   if (run) {
     if (run.status === 'queued') return '<span class="pub-state">等待中…</span>';
-    if (run.status === 'syncing') return `<span class="pub-state run">${esc(run.message || '同步中…')}</span>`;
+    if (run.status === 'syncing') return `<span class="pub-state run" title="${esc(run.message || '同步中…')}">${esc(run.message || '同步中…')}</span>`;
     if (run.status === 'done') {
       const safeLink = safeExternalUrl(run.draftLink || '');
       if (safeLink) {
         return `<span class="pub-state ok"><a href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer">已生成草稿 ↗</a></span>`;
       }
-      return `<span class="pub-state ok">${esc(run.message || '已生成草稿')}</span>`;
+      return `<span class="pub-state ok" title="${esc(run.message || '已完成')}">${esc(run.message || '已生成草稿')}</span>`;
     }
     if (run.status === 'cancelled') return '<span class="pub-state">已停止</span>';
     return `<span class="pub-state err" title="${esc(run.message || '同步失败')}">${esc(run.message || '同步失败')}</span>`;
+  }
+
+  if (isDesktopMode()) {
+    if (state.publish.probing) return '<span class="pub-state">检测本地会话…</span>';
+    const dInfo = state.publish.desktopStatus[protocol.id];
+    if (dInfo?.windowOpen) return '<span class="pub-state ok">发文窗已打开</span>';
+    if (dInfo?.hasSession) return '<span class="pub-state ok">已存登录态</span>';
+    return '<span class="pub-state">待登录</span>';
   }
 
   if (state.publish.coseConnected) {
@@ -992,15 +1024,21 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
   for (const id of Array.from(state.publish.selected)) {
     if (!validIds.has(id)) state.publish.selected.delete(id);
   }
-  const deliverableCount = list.filter((p) => isCoseDeliverable(p)).length;
+  const deliverableCount = list.filter((p) => isAutoDeliverable(p)).length;
   const selectedList = getSelectedProtocols();
 
   const titleText = ($('titleInput').value || '').trim() || '未命名稿件';
   $('pubArticleTitle').textContent = state.isFixture ? `${titleText}（基准稿）` : titleText;
 
-  // COSE engine status bar (strictly honest)
+  // Publish engine status bar (strictly honest)
   const bar = $('pubCoseBar');
-  if (state.publish.probing) {
+  if (isDesktopMode()) {
+    bar.innerHTML = `
+      <div class="pub-engine-main">
+        <i class="sb-dot ok"></i>
+        <span><strong>CDE 桌面内置分发引擎已就绪</strong> · 按各平台协议编译并弹出发文窗自动填入（免装浏览器插件）</span>
+      </div>`;
+  } else if (state.publish.probing) {
     bar.innerHTML = '<div class="pub-engine-main"><i class="sb-dot warn"></i><span>正在检测 doocs/cose 浏览器扩展…</span></div>';
   } else if (state.publish.coseConnected) {
     bar.innerHTML = `
@@ -1012,7 +1050,7 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
     bar.innerHTML = `
       <div class="pub-engine-main">
         <i class="sb-dot"></i>
-        <span>未检测到 <strong>doocs/cose</strong> 扩展（若在桌面端，请用浏览器打开当前地址并授权此站点；也可直接点右侧「复制适配」）</span>
+        <span>未检测到 <strong>doocs/cose</strong> 扩展（可在浏览器授权 COSE，或使用 CDE 桌面版免插件发布，也可直接点右侧「复制适配」）</span>
       </div>
       <div class="pub-engine-actions">
         <a href="https://github.com/doocs/cose" target="_blank" rel="noopener noreferrer">安装说明 ↗</a>
@@ -1020,6 +1058,7 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
   }
 
   $('pubSelectedCount').textContent = `已选 ${selectedList.length} / ${deliverableCount}`;
+  $('btnCheckCose').textContent = isDesktopMode() ? '刷新会话' : '重新检测';
   $('btnCheckCose').disabled = state.publish.probing || state.publish.syncing;
   document.querySelectorAll('[data-pub-preset]').forEach((btn) => {
     btn.disabled = state.publish.syncing;
@@ -1037,10 +1076,15 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
   for (const [grp, items] of groups.entries()) {
     rowsHtml.push(`<div class="pub-group-head">${esc(PROTOCOL_GROUP_LABELS[grp] || grp)}</div>`);
     for (const p of items) {
-      const deliverable = isCoseDeliverable(p);
+      const deliverable = isAutoDeliverable(p);
       const checked = deliverable && state.publish.selected.has(p.id) ? 'checked' : '';
       const disabled = state.publish.syncing || !deliverable ? 'disabled' : '';
       const copied = state.publish.copiedIds.has(p.id);
+      const dInfo = isDesktopMode() ? state.publish.desktopStatus[p.id] : null;
+      const openDisabled = state.publish.syncing ? 'disabled' : '';
+      const openBtnHtml = isDesktopMode() && deliverable
+        ? `<button class="pub-copy-btn" data-pub-open="${esc(p.id)}" type="button" ${openDisabled}>${dInfo?.hasSession || dInfo?.windowOpen ? '打开' : '登录'}</button>`
+        : '';
       rowsHtml.push(`
         <div class="pub-row" data-pub-id="${esc(p.id)}">
           <input type="checkbox" id="pub-chk-${esc(p.id)}" data-pub-toggle="${esc(p.id)}" ${checked} ${disabled} />
@@ -1049,7 +1093,10 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
             <span class="pub-plat-rule">${esc(formatProtocolSummary(p))}</span>
           </label>
           ${formatRowStatusHtml(p)}
-          <button class="pub-copy-btn ${copied ? 'copied' : ''}" data-pub-copy="${esc(p.id)}" type="button">${copied ? '已复制' : '复制适配'}</button>
+          <div class="pub-row-actions">
+            ${openBtnHtml}
+            <button class="pub-copy-btn ${copied ? 'copied' : ''}" data-pub-copy="${esc(p.id)}" type="button">${copied ? '已复制' : '复制适配'}</button>
+          </div>
         </div>`);
     }
   }
@@ -1064,6 +1111,10 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
       recomputePublishDiagnostics();
       renderPublishModal({ preserveFocusId: id });
     });
+  });
+
+  $('pubPlatformList').querySelectorAll('[data-pub-open]').forEach((btn) => {
+    btn.addEventListener('click', () => openDesktopPlatformWindow(btn.dataset.pubOpen));
   });
 
   $('pubPlatformList').querySelectorAll('[data-pub-copy]').forEach((btn) => {
@@ -1101,12 +1152,26 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
   if (state.publish.syncing) {
     runBtn.disabled = state.publish.stopping;
     runBtn.textContent = state.publish.stopping ? '正在停止…' : '停止同步';
-  } else if (!state.publish.coseConnected) {
+  } else if (!isPublishEngineReady()) {
     runBtn.disabled = true;
     runBtn.textContent = selectedList.length ? `需授权 COSE 扩展 (${selectedList.length})` : '需授权 COSE 扩展';
   } else {
     runBtn.disabled = selectedList.length === 0;
     runBtn.textContent = selectedList.length ? `一键发布 (${selectedList.length})` : '请选择目标平台';
+  }
+}
+
+async function openDesktopPlatformWindow(protocolId) {
+  if (!desktopBridge) return;
+  try {
+    const res = await desktopBridge.openPlatform(protocolId);
+    if (!res?.ok) {
+      showToast(res?.message || '无法打开平台窗口');
+      return;
+    }
+    await refreshPublishEngine();
+  } catch {
+    showToast('无法打开平台窗口');
   }
 }
 
@@ -1131,10 +1196,30 @@ async function copyForSpecificProtocol(protocolId) {
   }
 }
 
-async function refreshCoseStatus() {
+async function refreshPublishEngine() {
   const seq = ++state.publish.probeSeq;
   state.publish.probing = true;
   renderPublishModal();
+
+  if (isDesktopMode()) {
+    try {
+      const ids = getPublishProtocols().filter((p) => p.desktop).map((p) => p.id);
+      const res = await desktopBridge.checkPlatforms(ids);
+      if (seq !== state.publish.probeSeq) return;
+      state.publish.probing = false;
+      state.publish.desktopSupportedIds = Array.isArray(res?.platforms) && res.platforms.length
+        ? new Set(res.platforms)
+        : null;
+      state.publish.desktopStatus = res?.status && typeof res.status === 'object' ? res.status : {};
+      recomputePublishDiagnostics();
+      renderPublishModal();
+    } catch {
+      if (seq !== state.publish.probeSeq) return;
+      state.publish.probing = false;
+      renderPublishModal();
+    }
+    return;
+  }
 
   const res = await coseBridge.probe({ timeoutMs: 1200 });
   if (seq !== state.publish.probeSeq) return;
@@ -1157,7 +1242,7 @@ async function refreshCoseStatus() {
   recomputePublishDiagnostics();
   renderPublishModal();
   const coseIds = getPublishProtocols()
-    .filter((p) => isCoseDeliverable(p))
+    .filter((p) => isAutoDeliverable(p))
     .map((p) => p.coseId || p.id);
   const st = await coseBridge.checkStatuses(coseIds, { timeoutMs: 15000 });
   if (seq !== state.publish.probeSeq) return;
@@ -1166,17 +1251,30 @@ async function refreshCoseStatus() {
   renderPublishModal();
 }
 
+function stopActivePublishSync() {
+  state.publish.syncSeq += 1;
+  if (state.publish.abortCtrl) {
+    state.publish.abortCtrl.abort();
+    state.publish.abortCtrl = null;
+  }
+  if (state.publish.unsubDesktopProgress) {
+    state.publish.unsubDesktopProgress();
+    state.publish.unsubDesktopProgress = null;
+  }
+  if (isDesktopMode() && state.publish.syncing) {
+    desktopBridge.cancelPublish().catch(() => {});
+  }
+  state.publish.syncing = false;
+  state.publish.stopping = false;
+}
+
 async function openPublishModal() {
   const myOpenSeq = ++state.publish.openSeq;
   state.publish.returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   closePalette();
   closeNewArticleModal();
-  if (state.publish.abortCtrl) {
-    state.publish.syncSeq += 1;
-    state.publish.abortCtrl.abort();
-    state.publish.abortCtrl = null;
-    state.publish.syncing = false;
-    state.publish.stopping = false;
+  if (state.publish.syncing || state.publish.abortCtrl) {
+    stopActivePublishSync();
   }
   await flushPendingSave();
   if (myOpenSeq !== state.publish.openSeq) return;
@@ -1189,22 +1287,16 @@ async function openPublishModal() {
   $('publishMask').hidden = false;
   renderPublishModal();
   $('btnClosePublish')?.focus();
-  await refreshCoseStatus();
+  await refreshPublishEngine();
 }
 
 function closePublishModal() {
   state.publish.openSeq += 1;
   state.publish.probeSeq += 1;
-  state.publish.syncSeq += 1;
-  if (state.publish.abortCtrl) {
-    state.publish.abortCtrl.abort();
-    state.publish.abortCtrl = null;
-  }
+  stopActivePublishSync();
   const wasOpen = state.publish.open;
   state.publish.probing = false;
   state.publish.checkingLogins = false;
-  state.publish.syncing = false;
-  state.publish.stopping = false;
   state.publish.open = false;
   $('publishMask').hidden = true;
   if (wasOpen && state.publish.returnFocusEl?.isConnected) {
@@ -1215,7 +1307,7 @@ function closePublishModal() {
 
 function applyPublishPreset(preset) {
   if (state.publish.syncing) return;
-  const list = getPublishProtocols().filter((p) => isCoseDeliverable(p));
+  const list = getPublishProtocols().filter((p) => isAutoDeliverable(p));
   if (preset === 'all') {
     state.publish.selected = new Set(list.map((p) => p.id));
   } else if (preset === 'none') {
@@ -1233,11 +1325,15 @@ async function runMultiPublish() {
     if (!state.publish.stopping) {
       state.publish.stopping = true;
       renderPublishModal();
-      state.publish.abortCtrl?.abort();
+      if (isDesktopMode()) {
+        desktopBridge.cancelPublish().catch(() => {});
+      } else {
+        state.publish.abortCtrl?.abort();
+      }
     }
     return;
   }
-  if (!state.publish.coseConnected) {
+  if (!isPublishEngineReady()) {
     showToast('请先在浏览器中安装并授权 doocs/cose 扩展');
     return;
   }
@@ -1272,25 +1368,32 @@ async function runMultiPublish() {
   }
 
   const mySyncSeq = ++state.publish.syncSeq;
-  const abortCtrl = new AbortController();
-  state.publish.abortCtrl = abortCtrl;
   state.publish.syncing = true;
   state.publish.stopping = false;
-  renderPublishModal();
 
+  const onProgress = (item) => {
+    if (mySyncSeq !== state.publish.syncSeq || !item?.id) return;
+    state.publish.runStatus[item.id] = {
+      status: item.status,
+      message: item.message,
+      draftLink: item.draftLink || '',
+    };
+    renderPublishModal();
+  };
+
+  let results = [];
   try {
-    const results = await coseBridge.syncMany(tasks, {
-      signal: abortCtrl.signal,
-      onProgress(item) {
-        if (mySyncSeq !== state.publish.syncSeq) return;
-        state.publish.runStatus[item.id] = {
-          status: item.status,
-          message: item.message,
-          draftLink: item.draftLink || '',
-        };
-        renderPublishModal();
-      },
-    });
+    if (isDesktopMode()) {
+      state.publish.unsubDesktopProgress?.();
+      state.publish.unsubDesktopProgress = desktopBridge.onPublishProgress(onProgress);
+      renderPublishModal();
+      results = await desktopBridge.publishMany(tasks);
+    } else {
+      const abortCtrl = new AbortController();
+      state.publish.abortCtrl = abortCtrl;
+      renderPublishModal();
+      results = await coseBridge.syncMany(tasks, { signal: abortCtrl.signal, onProgress });
+    }
     if (mySyncSeq !== state.publish.syncSeq) return;
     const okCount = results.filter((r) => r.status === 'done').length;
     const failCount = results.filter((r) => r.status === 'failed').length;
@@ -1299,20 +1402,34 @@ async function runMultiPublish() {
       showToast(`已停止同步（成功 ${okCount}，失败 ${failCount}，取消 ${cancelCount}）`, 2600);
     } else if (failCount > 0) {
       showToast(`同步完成：成功 ${okCount}，失败 ${failCount}`, 2600);
+    } else if (isDesktopMode()) {
+      showToast(`已全部填入发文窗（${okCount} 个平台），请核对后发布`, 2600);
     } else {
       showToast(`已全部同步至草稿箱（${okCount} 个平台）`, 2400);
     }
+  } catch (err) {
+    if (mySyncSeq === state.publish.syncSeq) {
+      showToast(`发布异常：${err?.message || '请重试'}`, 2600);
+    }
   } finally {
     if (mySyncSeq === state.publish.syncSeq) {
+      if (state.publish.unsubDesktopProgress) {
+        state.publish.unsubDesktopProgress();
+        state.publish.unsubDesktopProgress = null;
+      }
       state.publish.syncing = false;
       state.publish.stopping = false;
       state.publish.abortCtrl = null;
       renderPublishModal();
+      if (isDesktopMode() && state.publish.open) {
+        refreshPublishEngine();
+      }
     }
   }
 }
 
 coseBridge.onStateChange((isConnected) => {
+  if (isDesktopMode()) return;
   const prev = state.publish.coseConnected;
   state.publish.coseConnected = isConnected;
   if (!isConnected) {
@@ -1322,7 +1439,7 @@ coseBridge.onStateChange((isConnected) => {
   updateStatusBar();
   if (state.view === 'plugins') renderPlugins();
   if (state.publish.open && isConnected && !prev && !state.publish.probing) {
-    refreshCoseStatus();
+    refreshPublishEngine();
   } else if (state.publish.open) {
     renderPublishModal();
   }
@@ -1398,7 +1515,7 @@ function bindEvents() {
   $('btnClosePublish').addEventListener('click', closePublishModal);
   $('btnCancelPublish').addEventListener('click', closePublishModal);
   $('publishMask').addEventListener('click', (e) => { if (e.target === $('publishMask')) closePublishModal(); });
-  $('btnCheckCose').addEventListener('click', refreshCoseStatus);
+  $('btnCheckCose').addEventListener('click', refreshPublishEngine);
   $('btnRunPublish').addEventListener('click', runMultiPublish);
   $('btnPubDoocs').addEventListener('click', () => {
     const doocs = state.plugins.find((p) => p.id === 'doocs-md');

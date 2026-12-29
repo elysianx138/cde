@@ -1,10 +1,11 @@
-import { app, BrowserWindow, Menu, dialog, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createDesktopPublisher } from './publisher.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,9 +14,16 @@ const KERNEL_ROOT = app.isPackaged
   ? path.join(process.resourcesPath, 'kernel')
   : path.resolve(__dirname, '..');
 const SERVER_ENTRY = path.join(KERNEL_ROOT, 'server.mjs');
+const PROTOCOLS_DIR = path.join(KERNEL_ROOT, 'protocols');
+const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
 const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 const MAX_STDERR_CHARS = 8192;
+
+const publisher = createDesktopPublisher({
+  protocolsDir: PROTOCOLS_DIR,
+  iconPath: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+});
 
 let mainWindow = null;
 let kernelProc = null;
@@ -243,6 +251,7 @@ async function chooseWorkspace() {
     const next = res.filePaths[0];
     const url = await startKernel(next, () => seq === switchSeq);
     if (!url || seq !== switchSeq || isQuitting) return;
+    publisher.cancelPublish();
     writeConfig({ ...readConfig(), workspaceRoot: next });
     if (mainWindow) {
       mainWindow.loadURL(url);
@@ -306,6 +315,42 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function isTrustedKernelIpc(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  const frame = event.senderFrame;
+  if (!frame || frame !== mainWindow.webContents.mainFrame) return false;
+  return isSameKernelOrigin(frame.url);
+}
+
+function registerPublishIpc() {
+  ipcMain.handle('cde:publish:check', async (event, platformIds) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    const list = Array.isArray(platformIds) ? platformIds.map((x) => String(x)) : [];
+    return publisher.checkPlatforms(list);
+  });
+
+  ipcMain.handle('cde:publish:open', async (event, platformId) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return publisher.openPlatform(String(platformId || ''));
+  });
+
+  ipcMain.handle('cde:publish:run', async (event, tasks) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    const list = Array.isArray(tasks) ? tasks : [];
+    return publisher.publishMany(list, (item) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('cde:publish:progress', item);
+      }
+    });
+  });
+
+  ipcMain.handle('cde:publish:cancel', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return publisher.cancelPublish();
+  });
+}
+
 function createWindow(url) {
   const win = new BrowserWindow({
     width: 1280,
@@ -317,6 +362,7 @@ function createWindow(url) {
     autoHideMenuBar: true,
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     webPreferences: {
+      preload: PRELOAD_PATH,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -338,6 +384,7 @@ function createWindow(url) {
   });
 
   win.on('closed', () => {
+    publisher.cancelPublish();
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -345,32 +392,45 @@ function createWindow(url) {
   win.loadURL(url);
 }
 
+async function ensureMainWindow({ quitOnError = false } = {}) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  try {
+    const healthy = kernelProc && kernelPort && (await pingHealth(kernelPort));
+    const url = healthy ? `http://127.0.0.1:${kernelPort}` : await ensureKernelStarted(resolveInitialWorkspace());
+    if (!url || isQuitting) return;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow(url);
+    }
+  } catch (err) {
+    if (!isQuitting) {
+      dialog.showErrorBox('CDE 启动失败', err instanceof Error ? err.message : String(err));
+    }
+    if (quitOnError) app.quit();
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    ensureMainWindow();
   });
 
   app.whenReady().then(async () => {
     buildMenu();
-    try {
-      const url = await ensureKernelStarted(resolveInitialWorkspace());
-      if (!url || isQuitting) return;
-      createWindow(url);
-    } catch (err) {
-      if (!isQuitting) {
-        dialog.showErrorBox('CDE 启动失败', err instanceof Error ? err.message : String(err));
-      }
-      app.quit();
-    }
+    registerPublishIpc();
+    await ensureMainWindow({ quitOnError: true });
   });
 
   app.on('before-quit', () => {
     isQuitting = true;
+    publisher.closeAll();
     stopKernel();
   });
 
@@ -380,19 +440,7 @@ if (!gotLock) {
     }
   });
 
-  app.on('activate', async () => {
-    if (BrowserWindow.getAllWindows().length > 0) return;
-    try {
-      const healthy = kernelProc && kernelPort && (await pingHealth(kernelPort));
-      const url = healthy ? `http://127.0.0.1:${kernelPort}` : await ensureKernelStarted();
-      if (!url || isQuitting) return;
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow(url);
-      }
-    } catch (err) {
-      if (!isQuitting) {
-        dialog.showErrorBox('CDE 启动失败', err instanceof Error ? err.message : String(err));
-      }
-    }
+  app.on('activate', () => {
+    ensureMainWindow();
   });
 }

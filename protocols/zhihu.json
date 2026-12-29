@@ -4,7 +4,7 @@
   "group": "media",
   "coseId": "zhihu",
   "format": "html",
-  "delivery": ["clipboard", "cose"],
+  "delivery": ["clipboard", "cose", "desktop"],
   "verified": false,
   "verifiedAt": "2026-12-29",
   "capabilities": {
@@ -15,6 +15,16 @@
     "linkMode": "keep",
     "tableMode": "keep",
     "codeMode": "pre"
+  },
+  "desktop": {
+    "loginUrl": "https://www.zhihu.com/signin",
+    "publishUrl": "https://zhuanlan.zhihu.com/write",
+    "cookieDomains": ["zhihu.com", "zhuanlan.zhihu.com"],
+    "authCookies": ["z_c0"],
+    "loginUrlHints": ["/signin", "/login"],
+    "titleSelectors": ["textarea[placeholder*=\"标题\"]", "input[placeholder*=\"标题\"]"],
+    "bodySelectors": [".public-DraftEditor-content[contenteditable=\"true\"]", "[contenteditable=\"true\"]"],
+    "pasteMode": "html"
   },
   "quirks": [
     "Draft.js 编辑器有独立标题框，正文需去重首个 H1",

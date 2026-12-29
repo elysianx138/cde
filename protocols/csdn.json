@@ -4,7 +4,7 @@
   "group": "blog",
   "coseId": "csdn",
   "format": "markdown",
-  "delivery": ["clipboard", "cose"],
+  "delivery": ["clipboard", "cose", "desktop"],
   "verified": false,
   "verifiedAt": "2026-12-29",
   "capabilities": {
@@ -15,6 +15,16 @@
     "linkMode": "keep",
     "tableMode": "keep",
     "codeMode": "fenced"
+  },
+  "desktop": {
+    "loginUrl": "https://passport.csdn.net/login",
+    "publishUrl": "https://editor.csdn.net/md/",
+    "cookieDomains": ["editor.csdn.net", "csdn.net"],
+    "authCookies": ["UserToken", "UserName"],
+    "loginUrlHints": ["passport.csdn.net", "/login"],
+    "titleSelectors": [".article-bar__title input", "input[placeholder*=\"标题\"]", "textarea[placeholder*=\"标题\"]"],
+    "bodySelectors": [".editor__inner[contenteditable=\"true\"]", "[contenteditable=\"true\"].markdown-highlighting", ".CodeMirror", "[contenteditable=\"true\"]"],
+    "pasteMode": "markdown"
   },
   "quirks": [
     "原生支持标准 Markdown，正文默认去重首个 H1 以免与标题框重复"
