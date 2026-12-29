@@ -1,0 +1,74 @@
+{
+  "name": "@elysianx/cde-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "description": "Minimal Electron desktop shell wrapping the zero-dependency CDE local kernel.",
+  "author": "elysianx138",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.elysianx.cde",
+    "productName": "CDE",
+    "asar": true,
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "main.mjs",
+      "package.json",
+      "build/icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "../server.mjs",
+        "to": "kernel/server.mjs"
+      },
+      {
+        "from": "../public",
+        "to": "kernel/public"
+      },
+      {
+        "from": "../plugins",
+        "to": "kernel/plugins"
+      },
+      {
+        "from": "../assets",
+        "to": "kernel/assets"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "artifactName": "CDE-${version}-win-${arch}-Setup.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "portable": {
+      "artifactName": "CDE-${version}-win-${arch}-Portable.${ext}"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg"
+      ],
+      "artifactName": "CDE-${version}-mac-${arch}.${ext}"
+    }
+  }
+}
