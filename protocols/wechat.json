@@ -4,7 +4,7 @@
   "group": "media",
   "coseId": "wechat",
   "format": "html",
-  "delivery": ["clipboard", "cose"],
+  "delivery": ["clipboard", "cose", "desktop"],
   "verified": false,
   "verifiedAt": "2026-12-29",
   "capabilities": {
@@ -15,6 +15,17 @@
     "linkMode": "footnote",
     "tableMode": "keep",
     "codeMode": "pre"
+  },
+  "desktop": {
+    "loginUrl": "https://mp.weixin.qq.com/",
+    "publishUrl": "https://mp.weixin.qq.com/",
+    "cookieDomains": ["mp.weixin.qq.com"],
+    "authCookies": ["slave_sid", "slave_user", "data_ticket"],
+    "loginUrlHints": ["/cgi-bin/loginpage"],
+    "tokenRedirectTemplate": "https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit&isNew=1&type=77&createType=0&token={token}&lang=zh_CN",
+    "titleSelectors": ["#title", "textarea[placeholder*=\"标题\"]", "input[placeholder*=\"标题\"]"],
+    "bodySelectors": [".ProseMirror[contenteditable=\"true\"]", "#edui1_iframeholder iframe", "[contenteditable=\"true\"]"],
+    "pasteMode": "html"
   },
   "quirks": [
     "会剥离 <style> 与 class 选择器，必须使用全内联 style 属性",

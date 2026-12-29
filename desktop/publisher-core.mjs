@@ -1,0 +1,366 @@
+// Pure, zero-dependency core helpers for CDE Desktop's built-in multi-platform
+// publisher. Kept Electron-free so `npm test` can thoroughly verify protocol
+// validation, login detection, token redirects, and DOM filler script generation.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DESKTOP_PARTITION = 'persist:cde-platforms';
+export const VALID_PASTE_MODES = new Set(['html', 'markdown']);
+
+export function isLoopbackHostname(hostname) {
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  if (h === '::1' || h === '0.0.0.0' || h === '0:0:0:0:0:0:0:1') return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(h)) return true;
+  return false;
+}
+
+export function isSafeHttpsUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' && !isLoopbackHostname(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isSafePlatformNavUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return !isLoopbackHostname(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function validateDesktopConfig(cfg) {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object') {
+    return { ok: false, errors: ['desktop config must be an object'] };
+  }
+  if (!isSafeHttpsUrl(cfg.loginUrl)) errors.push('desktop.loginUrl must be a valid public https:// URL');
+  if (!isSafeHttpsUrl(cfg.publishUrl)) errors.push('desktop.publishUrl must be a valid public https:// URL');
+  if (!VALID_PASTE_MODES.has(cfg.pasteMode)) errors.push(`invalid desktop.pasteMode: ${cfg.pasteMode}`);
+  if (!Array.isArray(cfg.titleSelectors) || !cfg.titleSelectors.length || !cfg.titleSelectors.every((s) => typeof s === 'string' && s.trim())) {
+    errors.push('desktop.titleSelectors must be a non-empty array of CSS selectors');
+  }
+  if (!Array.isArray(cfg.bodySelectors) || !cfg.bodySelectors.length || !cfg.bodySelectors.every((s) => typeof s === 'string' && s.trim())) {
+    errors.push('desktop.bodySelectors must be a non-empty array of CSS selectors');
+  }
+  if (cfg.cookieDomains !== undefined) {
+    if (!Array.isArray(cfg.cookieDomains) || !cfg.cookieDomains.every((d) => typeof d === 'string' && d.trim())) {
+      errors.push('desktop.cookieDomains must be an array of domain strings');
+    }
+  }
+  if (cfg.authCookies !== undefined) {
+    if (!Array.isArray(cfg.authCookies) || !cfg.authCookies.every((n) => typeof n === 'string' && n.trim())) {
+      errors.push('desktop.authCookies must be an array of cookie name strings');
+    }
+  }
+  if (cfg.loginUrlHints !== undefined) {
+    if (!Array.isArray(cfg.loginUrlHints) || !cfg.loginUrlHints.every((h) => typeof h === 'string' && h.trim())) {
+      errors.push('desktop.loginUrlHints must be an array of strings');
+    }
+  }
+  if (cfg.tokenRedirectTemplate !== undefined) {
+    const tpl = String(cfg.tokenRedirectTemplate || '');
+    if (!tpl.includes('{token}') || !isSafeHttpsUrl(tpl.replace('{token}', 'test'))) {
+      errors.push('desktop.tokenRedirectTemplate must be a valid public https:// template containing {token}');
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export function loadDesktopProtocols(protocolsDir) {
+  const map = new Map();
+  if (!protocolsDir || !fs.existsSync(protocolsDir)) return map;
+  const files = fs.readdirSync(protocolsDir).filter((f) => f.endsWith('.json')).sort();
+  for (const file of files) {
+    try {
+      const proto = JSON.parse(fs.readFileSync(path.join(protocolsDir, file), 'utf8'));
+      if (!proto || typeof proto.id !== 'string' || !proto.desktop) continue;
+      if (Array.isArray(proto.delivery) && !proto.delivery.includes('desktop')) continue;
+      const check = validateDesktopConfig(proto.desktop);
+      if (!check.ok) continue;
+      map.set(proto.id, {
+        id: proto.id,
+        name: proto.name || proto.id,
+        format: proto.format || 'html',
+        desktop: proto.desktop,
+      });
+    } catch {
+      // Skip unreadable protocol JSON safely.
+    }
+  }
+  return map;
+}
+
+export function resolveWechatTokenRedirect(currentUrl, template) {
+  if (!template || !currentUrl) return null;
+  try {
+    const u = new URL(currentUrl);
+    const tplUrl = new URL(template.replace('{token}', 'test'));
+    if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== tplUrl.hostname.toLowerCase()) {
+      return null;
+    }
+    // Already inside the WeChat article editor
+    if (u.pathname.includes('/cgi-bin/appmsg') && u.searchParams.get('action') === 'edit') {
+      return null;
+    }
+    const token = u.searchParams.get('token');
+    if (!token || !/^[A-Za-z0-9_-]{4,64}$/.test(token)) return null;
+    return template.replace('{token}', encodeURIComponent(token));
+  } catch {
+    return null;
+  }
+}
+
+export function isLoginUrl(currentUrl, desktopCfg) {
+  const raw = String(currentUrl || '').trim();
+  if (!raw || raw === 'about:blank') return false;
+  const lower = raw.toLowerCase();
+
+  // Token-based portals (e.g. WeChat MP) without a valid token are on their login landing page.
+  if (desktopCfg?.tokenRedirectTemplate) {
+    try {
+      const u = new URL(raw);
+      const token = u.searchParams.get('token');
+      if (!token || !/^[A-Za-z0-9_-]{4,64}$/.test(token)) return true;
+    } catch {
+      return true;
+    }
+  }
+
+  const hints = Array.isArray(desktopCfg?.loginUrlHints) ? desktopCfg.loginUrlHints : [];
+  for (const hint of hints) {
+    if (hint && lower.includes(String(hint).toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Check for known authenticated session cookies (not generic anonymous visitor
+ * tracking cookies like BAIDUID/d_c0/ttwid). Returns false unless an auth
+ * cookie declared in `desktop.authCookies` is present for the platform's domains.
+ */
+export function hasSessionCookie(cookies, desktopCfg) {
+  if (!Array.isArray(cookies) || !cookies.length) return false;
+  const authNames = Array.isArray(desktopCfg?.authCookies)
+    ? new Set(desktopCfg.authCookies.map((n) => String(n).trim().toLowerCase()).filter(Boolean))
+    : null;
+  if (!authNames || authNames.size === 0) return false;
+
+  const domains = (Array.isArray(desktopCfg?.cookieDomains) && desktopCfg.cookieDomains.length
+    ? desktopCfg.cookieDomains
+    : (() => {
+        try {
+          return [new URL(desktopCfg.publishUrl).hostname];
+        } catch {
+          return [];
+        }
+      })()
+  ).map((d) => String(d).toLowerCase().replace(/^\./, ''));
+
+  if (!domains.length) return false;
+
+  return cookies.some((c) => {
+    if (!c || !c.name || !c.value) return false;
+    if (!authNames.has(String(c.name).trim().toLowerCase())) return false;
+    const host = String(c.domain || '').toLowerCase().replace(/^\./, '');
+    if (!host) return false;
+    return domains.some((d) => host === d || host.endsWith(`.${d}`) || d.endsWith(`.${host}`));
+  });
+}
+
+export function sanitizeChromeUserAgent(ua) {
+  return String(ua || '')
+    .replace(/\s+Electron\/[\d.]+/gi, '')
+    .replace(/\s+@elysianx\/cde-desktop\/[\d.\w-]+/gi, '')
+    .replace(/\s+CDE\/[\d.\w-]+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Generate a safe page-world script checking whether title or body editors are mounted.
+ */
+export function buildEditorCheckScript(titleSelectors, bodySelectors) {
+  const tSels = JSON.stringify(Array.isArray(titleSelectors) ? titleSelectors : []);
+  const bSels = JSON.stringify(Array.isArray(bodySelectors) ? bodySelectors : []);
+  return `(() => {
+    const isVis = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const findFirst = (sels) => {
+      for (const s of sels) {
+        try {
+          const list = document.querySelectorAll(s);
+          for (const el of list) {
+            if (isVis(el)) return el;
+          }
+        } catch {}
+      }
+      return null;
+    };
+    const titleEl = findFirst(${tSels});
+    let bodyEl = null;
+    for (const s of ${bSels}) {
+      try {
+        const list = Array.from(document.querySelectorAll(s)).filter((el) => {
+          if (!isVis(el)) return false;
+          if (titleEl && (el === titleEl || el.contains(titleEl) || titleEl.contains(el))) return false;
+          return true;
+        });
+        if (list.length) {
+          bodyEl = list[list.length - 1];
+          break;
+        }
+      } catch {}
+    }
+    return { hasTitle: Boolean(titleEl), hasBody: Boolean(bodyEl) };
+  })()`;
+}
+
+/**
+ * Generate a safe page-world script to fill the article title into input/textarea/contenteditable.
+ */
+export function buildFillTitleScript(title, titleSelectors) {
+  const safeTitle = JSON.stringify(String(title || ''));
+  const tSels = JSON.stringify(Array.isArray(titleSelectors) ? titleSelectors : []);
+  return `(() => {
+    const value = ${safeTitle};
+    const isVis = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    let target = null;
+    for (const s of ${tSels}) {
+      try {
+        for (const el of document.querySelectorAll(s)) {
+          if (isVis(el)) { target = el; break; }
+        }
+        if (target) break;
+      } catch {}
+    }
+    if (!target) return { ok: false, reason: 'title-not-found' };
+    target.focus();
+    const tag = target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      const proto = tag === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(target, value);
+      else target.value = value;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, tag };
+    }
+    if (target.isContentEditable) {
+      target.textContent = value;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      return { ok: true, tag: 'CONTENTEDITABLE' };
+    }
+    return { ok: false, reason: 'unsupported-title-tag' };
+  })()`;
+}
+
+/**
+ * Generate a safe page-world script to focus the body editor (avoiding any title editor!)
+ * or populate CodeMirror directly when `directMarkdown` is provided.
+ */
+export function buildFocusBodyScript(bodySelectors, titleSelectors, { directMarkdown = '' } = {}) {
+  const bSels = JSON.stringify(Array.isArray(bodySelectors) ? bodySelectors : []);
+  const tSels = JSON.stringify(Array.isArray(titleSelectors) ? titleSelectors : []);
+  const md = JSON.stringify(String(directMarkdown || ''));
+  return `(() => {
+    const directMd = ${md};
+    const isVis = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    let titleEl = null;
+    for (const s of ${tSels}) {
+      try {
+        for (const el of document.querySelectorAll(s)) {
+          if (isVis(el)) { titleEl = el; break; }
+        }
+        if (titleEl) break;
+      } catch {}
+    }
+
+    let bodyEl = null;
+    for (const s of ${bSels}) {
+      try {
+        const candidates = Array.from(document.querySelectorAll(s)).filter((el) => {
+          if (!isVis(el)) return false;
+          if (titleEl && (el === titleEl || el.contains(titleEl) || titleEl.contains(el))) return false;
+          return true;
+        });
+        if (!candidates.length) continue;
+        // Prefer body-like candidate when multiple ProseMirror/contenteditable nodes exist
+        const byHint = candidates.find((el) => {
+          const ph = (el.getAttribute('data-placeholder') || el.getAttribute('placeholder') || el.textContent || '').trim();
+          return ph.includes('正文') || ph.includes('从这里开始') || ph.includes('内容');
+        });
+        bodyEl = byHint || candidates[candidates.length - 1];
+        break;
+      } catch {}
+    }
+
+    if (!bodyEl) return { ok: false, reason: 'body-not-found' };
+
+    if (directMd && bodyEl.CodeMirror && typeof bodyEl.CodeMirror.setValue === 'function') {
+      bodyEl.CodeMirror.setValue(directMd);
+      bodyEl.CodeMirror.focus?.();
+      return { ok: true, mode: 'codemirror' };
+    }
+
+    if (bodyEl.tagName === 'IFRAME') {
+      try {
+        const doc = bodyEl.contentDocument;
+        const win = bodyEl.contentWindow;
+        if (doc && doc.body) {
+          win?.focus();
+          doc.body.focus();
+          const range = doc.createRange();
+          range.selectNodeContents(doc.body);
+          range.collapse(false);
+          const sel = win?.getSelection();
+          if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+          return { ok: true, mode: 'iframe-paste' };
+        }
+      } catch {
+        return { ok: false, reason: 'iframe-access-denied' };
+      }
+    }
+
+    if (bodyEl.tagName === 'TEXTAREA' || bodyEl.tagName === 'INPUT') {
+      bodyEl.focus();
+      if (typeof bodyEl.select === 'function') bodyEl.select();
+      return { ok: true, mode: 'paste' };
+    }
+
+    bodyEl.click?.();
+    bodyEl.focus();
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(bodyEl);
+      range.collapse(false);
+      const sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    } catch {}
+    return { ok: true, mode: 'paste' };
+  })()`;
+}

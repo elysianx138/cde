@@ -4,7 +4,7 @@
   "group": "media",
   "coseId": "xiaohongshu",
   "format": "cards",
-  "delivery": ["clipboard", "cose"],
+  "delivery": ["clipboard", "cose", "desktop"],
   "verified": false,
   "verifiedAt": "2026-12-29",
   "capabilities": {
@@ -16,6 +16,16 @@
     "tableMode": "flatten",
     "codeMode": "plain",
     "maxCardChars": 210
+  },
+  "desktop": {
+    "loginUrl": "https://creator.xiaohongshu.com/login",
+    "publishUrl": "https://creator.xiaohongshu.com/publish/publish?from=menu&target=article",
+    "cookieDomains": ["creator.xiaohongshu.com", "xiaohongshu.com"],
+    "authCookies": ["web_session", "galaxy_creator_session_id"],
+    "loginUrlHints": ["/login"],
+    "titleSelectors": ["input[placeholder*=\"标题\"]", "textarea[placeholder*=\"标题\"]", "[placeholder*=\"填写标题\"]"],
+    "bodySelectors": [".ql-editor[contenteditable=\"true\"]", ".ProseMirror[contenteditable=\"true\"]", "#post-textarea", "[contenteditable=\"true\"]"],
+    "pasteMode": "html"
   },
   "quirks": [
     "3:4 卡片分页输出，超长段落自动切分防止卡片截断",

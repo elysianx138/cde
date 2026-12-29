@@ -4,7 +4,7 @@
   "group": "media",
   "coseId": "toutiao",
   "format": "html",
-  "delivery": ["clipboard", "cose"],
+  "delivery": ["clipboard", "cose", "desktop"],
   "verified": false,
   "verifiedAt": "2026-12-29",
   "capabilities": {
@@ -15,6 +15,16 @@
     "linkMode": "plain",
     "tableMode": "keep",
     "codeMode": "pre"
+  },
+  "desktop": {
+    "loginUrl": "https://mp.toutiao.com/",
+    "publishUrl": "https://mp.toutiao.com/profile_v4/graphic/publish",
+    "cookieDomains": ["mp.toutiao.com", "toutiao.com"],
+    "authCookies": ["sessionid", "sid_tt", "sessionid_ss"],
+    "loginUrlHints": ["/auth/", "/login", "sso.toutiao.com"],
+    "titleSelectors": ["textarea[placeholder*=\"标题\"]", "input[placeholder*=\"标题\"]"],
+    "bodySelectors": [".ProseMirror[contenteditable=\"true\"]", "[contenteditable=\"true\"]"],
+    "pasteMode": "html"
   },
   "quirks": [
     "有独立标题输入框，正文保留 H1 会导致标题重复",

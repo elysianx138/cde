@@ -8,6 +8,19 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  DESKTOP_PARTITION,
+  buildEditorCheckScript,
+  buildFillTitleScript,
+  buildFocusBodyScript,
+  hasSessionCookie,
+  isLoginUrl,
+  isSafePlatformNavUrl,
+  loadDesktopProtocols,
+  resolveWechatTokenRedirect,
+  sanitizeChromeUserAgent,
+  validateDesktopConfig,
+} from '../desktop/publisher-core.mjs';
+import {
   buildCosePayload,
   createCoseBridge,
   extractPlainDesc,
@@ -138,13 +151,17 @@ test('package.json maintains zero external dependencies', () => {
   assert.ok(pkg.scripts?.test, 'package.json must define test script');
 });
 
-test('server.mjs, public/app.js, public/publish.js, public/protocol-compiler.js, public/cose-bridge.js, and public/live-editor.js pass syntax check', () => {
+test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'protocol-compiler.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'cose-bridge.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher-core.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'preload.cjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'main.mjs')]);
 });
 
 test('plugins/*.json satisfy plugin contract', () => {
@@ -749,6 +766,88 @@ test('cose-bridge.js builds protocol-compiled payloads and speaks COSE window.po
   assert.equal(win.sent.filter((s) => s.msg.type === 'SYNC_TO_PLATFORM').length, 1, 'must not dispatch second platform after revocation');
 
   bridge.destroy();
+});
+
+test('desktop/publisher-core.mjs validates all 9 domestic protocols and generates safe filler scripts', () => {
+  assert.equal(DESKTOP_PARTITION, 'persist:cde-platforms');
+  const map = loadDesktopProtocols(path.join(ROOT, 'protocols'));
+  const expectedIds = ['baijiahao', 'csdn', 'juejin', 'sohu', 'toutiao', 'wangyihao', 'wechat', 'xiaohongshu', 'zhihu'];
+  assert.deepEqual(Array.from(map.keys()).sort(), expectedIds, 'expected all 9 domestic platforms configured for desktop');
+
+  for (const [id, entry] of map.entries()) {
+    const check = validateDesktopConfig(entry.desktop);
+    assert.equal(check.ok, true, `${id} invalid desktop config: ${check.errors.join('; ')}`);
+  }
+
+  // Reject unsafe non-HTTPS / loopback desktop URLs & malformed tokenRedirectTemplate
+  assert.equal(validateDesktopConfig({
+    loginUrl: 'javascript:alert(1)',
+    publishUrl: 'https://example.com/edit',
+    pasteMode: 'html',
+    titleSelectors: ['input'],
+    bodySelectors: ['div'],
+  }).ok, false);
+  assert.equal(validateDesktopConfig({
+    loginUrl: 'https://127.0.0.1:8820/login',
+    publishUrl: 'https://example.com/edit',
+    pasteMode: 'html',
+    titleSelectors: ['input'],
+    bodySelectors: ['div'],
+  }).ok, false);
+  assert.equal(validateDesktopConfig({
+    loginUrl: 'https://example.com/login',
+    publishUrl: 'https://example.com/edit',
+    tokenRedirectTemplate: 'https://not a url/{token}',
+    pasteMode: 'html',
+    titleSelectors: ['input'],
+    bodySelectors: ['div'],
+  }).ok, false);
+
+  // Platform navigation guard blocks loopback and unsafe schemes
+  assert.equal(isSafePlatformNavUrl('https://mp.weixin.qq.com/'), true);
+  assert.equal(isSafePlatformNavUrl('http://127.0.0.1:8820/api/articles'), false);
+  assert.equal(isSafePlatformNavUrl('http://localhost:8080/'), false);
+  assert.equal(isSafePlatformNavUrl('http://[::1]:8820/'), false);
+  assert.equal(isSafePlatformNavUrl('javascript:alert(1)'), false);
+  assert.equal(isSafePlatformNavUrl('file:///etc/passwd'), false);
+
+  // WeChat token redirect & login detection (including root-with-token & hostname pinning)
+  const wechatCfg = map.get('wechat').desktop;
+  assert.equal(isLoginUrl('https://mp.weixin.qq.com/', wechatCfg), true);
+  assert.equal(isLoginUrl('https://mp.weixin.qq.com/?token=12345678', wechatCfg), false);
+  assert.equal(isLoginUrl('https://mp.weixin.qq.com/cgi-bin/home?t=home/index&token=12345678', wechatCfg), false);
+  const redir = resolveWechatTokenRedirect(
+    'https://mp.weixin.qq.com/cgi-bin/home?t=home/index&token=12345678',
+    wechatCfg.tokenRedirectTemplate,
+  );
+  assert.ok(redir && redir.includes('token=12345678') && redir.includes('appmsg_edit_v2'));
+  assert.equal(resolveWechatTokenRedirect(redir, wechatCfg.tokenRedirectTemplate), null, 'must not redirect when already on editor');
+  assert.equal(resolveWechatTokenRedirect('https://evil.example/?token=12345678', wechatCfg.tokenRedirectTemplate), null, 'must pin hostname');
+  assert.equal(resolveWechatTokenRedirect('https://mp.weixin.qq.com/?token=bad<script>', wechatCfg.tokenRedirectTemplate), null);
+
+  // Zhihu / Baijiahao login URL & strict auth cookie checks (reject anonymous visitor cookies)
+  const zhihuCfg = map.get('zhihu').desktop;
+  assert.equal(isLoginUrl('https://www.zhihu.com/signin?next=%2Fwrite', zhihuCfg), true);
+  assert.equal(isLoginUrl('https://zhuanlan.zhihu.com/write', zhihuCfg), false);
+  assert.equal(hasSessionCookie([{ name: 'd_c0', value: 'anon', domain: '.zhihu.com' }], zhihuCfg), false, 'anonymous visitor cookie must not report logged-in session');
+  assert.equal(hasSessionCookie([{ name: 'z_c0', value: 'abc', domain: '.zhihu.com' }], zhihuCfg), true);
+  assert.equal(hasSessionCookie([{ name: 'z_c0', value: 'abc', domain: '.other.com' }], zhihuCfg), false);
+
+  // User-Agent sanitization (packaged + dev @elysianx/cde-desktop token)
+  const cleanUa = sanitizeChromeUserAgent('Mozilla/5.0 Chrome/134.0.0.0 Electron/35.0.0 @elysianx/cde-desktop/0.1.0 CDE/0.1.0 Safari/537.36');
+  assert.ok(cleanUa.includes('Chrome/134.0.0.0') && !cleanUa.includes('Electron') && !cleanUa.includes('CDE') && !cleanUa.includes('cde-desktop'));
+
+  // Generated page scripts parse as valid JS even with hostile title quotes/newlines
+  const hostileTitle = '标题 "引号" \'单引号\' \\n </script> ${alert(1)}';
+  assert.doesNotThrow(() => new Function(`return ${buildEditorCheckScript(wechatCfg.titleSelectors, wechatCfg.bodySelectors)}`));
+  assert.doesNotThrow(() => new Function(`return ${buildFillTitleScript(hostileTitle, wechatCfg.titleSelectors)}`));
+  assert.doesNotThrow(() => new Function(`return ${buildFocusBodyScript(map.get('juejin').desktop.bodySelectors, map.get('juejin').desktop.titleSelectors, { directMarkdown: '# Hi\n`code`' })}`));
+
+  // Packaging guard: desktop/package.json must ship preload + publisher modules
+  const deskPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'));
+  for (const required of ['main.mjs', 'preload.cjs', 'publisher.mjs', 'publisher-core.mjs']) {
+    assert.ok(deskPkg.build.files.includes(required), `desktop/package.json build.files missing ${required}`);
+  }
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {

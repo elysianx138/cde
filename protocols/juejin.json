@@ -4,7 +4,7 @@
   "group": "blog",
   "coseId": "juejin",
   "format": "markdown",
-  "delivery": ["clipboard", "cose"],
+  "delivery": ["clipboard", "cose", "desktop"],
   "verified": false,
   "verifiedAt": "2026-12-29",
   "capabilities": {
@@ -15,6 +15,16 @@
     "linkMode": "keep",
     "tableMode": "keep",
     "codeMode": "fenced"
+  },
+  "desktop": {
+    "loginUrl": "https://juejin.cn/login",
+    "publishUrl": "https://juejin.cn/editor/drafts/new",
+    "cookieDomains": ["juejin.cn"],
+    "authCookies": ["sessionid", "sessionid_ss"],
+    "loginUrlHints": ["/login"],
+    "titleSelectors": ["input[placeholder*=\"标题\"]", "textarea[placeholder*=\"标题\"]"],
+    "bodySelectors": [".CodeMirror", ".bytemd-body textarea", "[contenteditable=\"true\"]"],
+    "pasteMode": "markdown"
   },
   "quirks": [
     "原生支持标准 Markdown（含表格、围栏代码块与外链）",
