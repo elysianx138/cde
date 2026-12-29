@@ -14,22 +14,19 @@
       <img class="rail-logo" src="/logo.svg" alt="CDE" title="CDE" width="30" height="30" />
 
       <nav class="rail-group">
-        <button class="rail-btn" data-view="overview" type="button" title="总览 (1)" aria-label="总览">
-          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        </button>
-        <button class="rail-btn active" data-view="write" type="button" title="写作 (2)" aria-label="写作">
+        <button class="rail-btn active" data-view="write" type="button" title="写作 (1)" aria-label="写作">
           <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
         </button>
-        <button class="rail-btn" data-view="radar" type="button" title="热点 (3)" aria-label="热点">
+        <button class="rail-btn" data-view="radar" type="button" title="热点 (2)" aria-label="热点">
           <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 6a6 6 0 1 0 6 6"/><path d="M12 12l7-7"/><circle cx="12" cy="12" r="2"/></svg>
         </button>
-        <button class="rail-btn" data-view="calendar" type="button" title="日历 (4)" aria-label="日历">
+        <button class="rail-btn" data-view="calendar" type="button" title="日历 (3)" aria-label="日历">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
         </button>
-        <button class="rail-btn" data-view="review" type="button" title="复盘 (5)" aria-label="复盘">
+        <button class="rail-btn" data-view="review" type="button" title="复盘 (4)" aria-label="复盘">
           <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 4 3 5-6"/></svg>
         </button>
-        <button class="rail-btn" data-view="plugins" type="button" title="插件 (6)" aria-label="插件">
+        <button class="rail-btn" data-view="plugins" type="button" title="插件 (5)" aria-label="插件">
           <svg viewBox="0 0 24 24"><path d="M12 2v5M7 7h10v3a5 5 0 0 1-10 0Z"/><path d="M12 15v7"/></svg>
         </button>
       </nav>
@@ -110,61 +107,6 @@
             </aside>
           </div>
         </main>
-      </section>
-
-      <!-- OVERVIEW VIEW (High Data-Ink Swiss Grid, zero card soup) -->
-      <section class="view overview-view" id="view-overview">
-        <header class="page-head">
-          <h1>总览</h1>
-          <div class="ph-actions">
-            <button class="tb-btn" id="btnGoWrite" type="button">回到写作</button>
-            <button class="tb-btn primary" id="btnOverviewNew" type="button">新建稿件</button>
-          </div>
-        </header>
-
-        <div class="kpi-strip">
-          <div class="kpi-cell">
-            <span class="kpi-label">本地稿件</span>
-            <strong class="kpi-val" id="kpiCount">0</strong>
-            <span class="kpi-sub" id="kpiStatusSub">—</span>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">累计字数</span>
-            <strong class="kpi-val" id="kpiWords">0</strong>
-            <span class="kpi-sub" id="kpiAvgWords">—</span>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">配图资产</span>
-            <strong class="kpi-val" id="kpiImages">0</strong>
-            <span class="kpi-sub">已归档图片</span>
-          </div>
-          <div class="kpi-cell">
-            <span class="kpi-label">已连服务</span>
-            <strong class="kpi-val" id="kpiOnline">0/5</strong>
-            <span class="kpi-sub">插件与 MCP</span>
-          </div>
-        </div>
-
-        <div class="ov-split">
-          <div class="ov-main">
-            <div class="band-head">
-              <h2>近 14 天更新频率</h2>
-              <span class="muted">按本地稿件修改时间统计</span>
-            </div>
-            <div class="chart-box" id="activityChart"></div>
-
-            <div class="band-head" style="margin-top:26px;">
-              <h2>稿件清单</h2>
-              <span class="muted" id="ledgerCount">—</span>
-            </div>
-            <div class="ledger" id="ledgerTable"></div>
-          </div>
-
-          <aside class="ov-side">
-            <div class="band-head"><h2>插件与服务</h2></div>
-            <div class="svc-list" id="svcList"></div>
-          </aside>
-        </div>
       </section>
 
       <!-- RADAR VIEW (Native TrendRadar container) -->

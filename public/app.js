@@ -1,4 +1,4 @@
-const VIEWS = ['overview', 'write', 'radar', 'calendar', 'review', 'plugins'];
+const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins'];
 const IMG_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>';
 
 const state = {
@@ -160,7 +160,6 @@ function switchView(view) {
   document.querySelectorAll('.view').forEach((el) => {
     el.classList.toggle('active', el.id === `view-${view}`);
   });
-  if (view === 'overview') renderOverview();
   if (view === 'radar') renderRadar();
   if (view === 'calendar') renderCalendar();
   if (view === 'review') renderReview();
@@ -203,103 +202,6 @@ function renderSheetList() {
   $('sheetList').querySelectorAll('[data-slug]').forEach((btn) => {
     btn.addEventListener('click', () => openArticle(btn.dataset.slug));
   });
-}
-
-function renderActivityChart() {
-  const days = [];
-  const counts = new Map();
-  const now = new Date();
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    days.push({ key, label: `${d.getMonth() + 1}/${d.getDate()}` });
-    counts.set(key, 0);
-  }
-  for (const a of state.articles) {
-    const key = a.updatedAt.slice(0, 10);
-    if (counts.has(key)) counts.set(key, counts.get(key) + 1);
-  }
-  const max = Math.max(1, ...counts.values());
-  const W = 720;
-  const H = 120;
-  const L = 12;
-  const R = 12;
-  const T = 18;
-  const B = 24;
-  const band = (W - L - R) / days.length;
-  const bw = Math.min(26, band * 0.56);
-
-  const bars = days.map((d, i) => {
-    const c = counts.get(d.key) || 0;
-    const x = L + i * band + (band - bw) / 2;
-    const bh = c > 0 ? Math.max(6, (c / max) * (H - T - B)) : 2;
-    const y = H - B - bh;
-    const fill = c > 0 ? '#0071e3' : 'rgba(0,0,0,0.08)';
-    // Enforce SVG x-axis anti-collision rule: skip near-last label when retaining final index
-    const isLast = i === days.length - 1;
-    const showLabel = isLast || (i % 3 === 0 && (days.length - 1 - i) >= 3);
-    const text = showLabel
-      ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 6}" text-anchor="${isLast ? 'end' : 'middle'}" font-size="10" fill="#86868b">${d.label}</text>`
-      : '';
-    const val = c > 0
-      ? `<text x="${(x + bw / 2).toFixed(1)}" y="${y - 5}" text-anchor="middle" font-size="10" fill="#515154">${c}</text>`
-      : '';
-    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}"><title>${d.key}: ${c} 篇</title></rect>${val}${text}`;
-  }).join('');
-
-  $('activityChart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${bars}</svg>`;
-}
-
-function renderOverview() {
-  const arr = state.articles;
-  const totalWords = arr.reduce((s, a) => s + (a.wordCount || 0), 0);
-  const totalImgs = arr.reduce((s, a) => s + (a.imagesCount || 0), 0);
-  const ready = arr.filter((a) => a.status === 'ready').length;
-  const drafting = arr.length - ready;
-  const online = state.plugins.filter((p) => p.status === 'online' || p.status === 'ready').length;
-
-  $('kpiCount').textContent = fmtNum(arr.length);
-  $('kpiStatusSub').textContent = `待发 ${ready} · 草稿 ${drafting}`;
-  $('kpiWords').textContent = fmtNum(totalWords);
-  $('kpiAvgWords').textContent = `均篇 ${arr.length ? fmtNum(Math.round(totalWords / arr.length)) : 0} 字`;
-  $('kpiImages').textContent = fmtNum(totalImgs);
-  $('kpiOnline').textContent = `${online}/${state.plugins.length || 5}`;
-
-  renderActivityChart();
-
-  $('ledgerCount').textContent = `共 ${arr.length} 篇`;
-  $('ledgerTable').innerHTML = arr.slice(0, 12).map((a) => {
-    const thumb = a.cover
-      ? `<img src="${assetUrl(a.slug, a.cover)}" alt="" loading="lazy" />`
-      : IMG_ICON;
-    const isReady = a.status === 'ready';
-    return `
-      <button class="ledger-row" data-open="${esc(a.slug)}" type="button">
-        <span class="thumb">${thumb}</span>
-        <div style="min-width:0">
-          <div class="lg-title">${esc(a.title)}</div>
-          <div class="lg-sub">${esc(a.excerpt || '暂无正文摘要')}</div>
-        </div>
-        <span class="lg-num hide-sm">${fmtNum(a.wordCount || 0)} 字</span>
-        <span class="lg-num hide-sm">${a.imagesCount || 0} 图</span>
-        <span class="lg-num hide-sm">${a.updatedAt.slice(5, 10)}</span>
-        <span class="lg-state ${isReady ? 'ready' : ''}"><i class="st-dot ${isReady ? 'ready' : ''}"></i>${isReady ? '待发' : '草稿'}</span>
-      </button>`;
-  }).join('');
-  $('ledgerTable').querySelectorAll('[data-open]').forEach((b) => {
-    b.addEventListener('click', () => { openArticle(b.dataset.open); switchView('write'); });
-  });
-
-  $('svcList').innerHTML = state.plugins.map((p) => {
-    const ok = p.status === 'online' || p.status === 'ready';
-    const warn = p.status === 'standby';
-    const label = ok ? (p.status === 'online' ? '在线' : '就绪') : (warn ? '待启动' : '离线');
-    return `
-      <div class="svc-row">
-        <span class="svc-name"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${esc(p.name)}</span>
-        <span class="lg-state ${ok ? 'online' : (warn ? 'warn' : '')}">${label}</span>
-      </div>`;
-  }).join('');
 }
 
 function renderPreview() {
@@ -395,7 +297,6 @@ async function loadPlugins() {
   const data = await resp.json();
   state.plugins = data.plugins || [];
   updateStatusBar();
-  if (state.view === 'overview') renderOverview();
   if (state.view === 'radar') renderRadar();
   if (state.view === 'plugins') renderPlugins();
 }
@@ -405,7 +306,6 @@ async function loadArticles() {
   const data = await resp.json();
   state.articles = data.articles || [];
   renderSheetList();
-  if (state.view === 'overview') renderOverview();
   if (!state.activeSlug && state.articles.length) {
     await openArticle(state.articles[0].slug);
   }
@@ -494,12 +394,11 @@ function toggleAi(force) {
 /* Zed Command Palette */
 function buildCommands() {
   const cmds = [
-    { label: '切换到：总览', grp: '视图', key: '1', run: () => switchView('overview') },
-    { label: '切换到：写作', grp: '视图', key: '2', run: () => switchView('write') },
-    { label: '切换到：热点 (TrendRadar)', grp: '视图', key: '3', run: () => switchView('radar') },
-    { label: '切换到：日历', grp: '视图', key: '4', run: () => switchView('calendar') },
-    { label: '切换到：复盘 (c7s)', grp: '视图', key: '5', run: () => switchView('review') },
-    { label: '切换到：插件', grp: '视图', key: '6', run: () => switchView('plugins') },
+    { label: '切换到：写作', grp: '视图', key: '1', run: () => switchView('write') },
+    { label: '切换到：热点 (TrendRadar)', grp: '视图', key: '2', run: () => switchView('radar') },
+    { label: '切换到：日历', grp: '视图', key: '3', run: () => switchView('calendar') },
+    { label: '切换到：复盘 (c7s)', grp: '视图', key: '4', run: () => switchView('review') },
+    { label: '切换到：插件', grp: '视图', key: '5', run: () => switchView('plugins') },
     { label: '新建稿件', grp: '操作', key: '', run: createArticle },
     { label: '保存当前稿件', grp: '操作', key: 'Ctrl S', run: saveArticle },
     { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
@@ -565,8 +464,6 @@ function bindEvents() {
   $('btnCloseAi').addEventListener('click', () => toggleAi(false));
 
   $('btnNewArticle').addEventListener('click', createArticle);
-  $('btnOverviewNew').addEventListener('click', createArticle);
-  $('btnGoWrite').addEventListener('click', () => switchView('write'));
   $('articleSearch').addEventListener('input', renderSheetList);
   $('btnToggleSheets').addEventListener('click', () => $('view-write').classList.toggle('collapsed'));
   $('btnTogglePreview').addEventListener('click', () => togglePreview());
