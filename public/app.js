@@ -1,3 +1,17 @@
+import {
+  PLATFORMS,
+  astToPlainText,
+  countLocalImages,
+  parseMarkdownAst,
+  renderWechatHtml,
+  renderXThread,
+  renderXThreadPreviewHtml,
+  renderXThreadText,
+  renderXhsCards,
+  renderXhsPreviewHtml,
+  renderXhsText,
+} from './publish.js';
+
 const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'profile'];
 const HEAT_COLORS = ['#eff2f5', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
 const IMG_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>';
@@ -12,6 +26,7 @@ const state = {
   plugins: [],
   c7s: null,
   previewOpen: false,
+  previewPlatform: localStorage.getItem('cde.previewPlatform') || 'wechat',
   saveTimer: null,
   paletteItems: [],
   paletteIdx: 0,
@@ -92,50 +107,77 @@ function syncEditorHighlight() {
   $('editor').style.height = `${h}px`;
 }
 
-function formatInline(raw) {
-  let s = esc(raw);
-  s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img alt="$1" src="$2" />');
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-  return s;
+function renderPreviewControls() {
+  if (!PLATFORMS.some((p) => p.id === state.previewPlatform)) {
+    state.previewPlatform = PLATFORMS[0].id;
+  }
+  document.querySelectorAll('.pv-tab[data-platform]').forEach((btn) => {
+    const active = btn.dataset.platform === state.previewPlatform;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  const meta = PLATFORMS.find((p) => p.id === state.previewPlatform) || PLATFORMS[0];
+  if ($('btnCopyPlatform')) $('btnCopyPlatform').textContent = meta.copyLabel;
 }
 
-function mdToPreviewHtml(rawMd) {
-  const md = String(rawMd || '').replace(/^\s*<p[^>]*>([\s\S]*?)<\/p>\s*/i, '# $1\n\n');
-  const images = Array.isArray(state.activeManifest?.images) ? state.activeManifest.images : [];
-  const out = [];
-  let inList = false;
-  const close = () => { if (inList) { out.push('</ul>'); inList = false; } };
+function renderPreview() {
+  if (!state.previewOpen) return;
+  const ast = parseMarkdownAst($('editor').value);
+  const opts = {
+    slug: state.activeSlug,
+    manifest: state.activeManifest,
+    title: $('titleInput').value || state.activeTitle,
+  };
+  const card = $('previewCard');
+  card.classList.remove('xhs-mode', 'x-mode');
 
-  for (const line of md.split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t) { close(); continue; }
-    if (/^---+$/.test(t)) { close(); out.push('<hr />'); continue; }
-    if (/^【此处插入图片/.test(t)) {
-      close();
-      const hit = images.find((im) => im && im.placeholder === t && im.file);
-      if (hit && state.activeSlug) {
-        out.push(`<figure><img src="${assetUrl(state.activeSlug, hit.file)}" alt="${esc(hit.caption || '')}" />${hit.caption ? `<figcaption>${esc(hit.caption)}</figcaption>` : ''}</figure>`);
-      } else {
-        out.push(`<div class="img-ph">${esc(t)}</div>`);
-      }
-      continue;
-    }
-    if (/^######\s+/.test(t)) { close(); out.push(`<h6>${formatInline(t.slice(7))}</h6>`); continue; }
-    if (/^###\s+/.test(t)) { close(); out.push(`<h3>${formatInline(t.slice(4))}</h3>`); continue; }
-    if (/^##\s+/.test(t)) { close(); out.push(`<h2>${formatInline(t.slice(3))}</h2>`); continue; }
-    if (/^#\s+/.test(t)) { close(); out.push(`<h1>${formatInline(t.slice(2))}</h1>`); continue; }
-    if (/^[-*·]\s+/.test(t)) {
-      if (!inList) { out.push('<ul>'); inList = true; }
-      out.push(`<li>${formatInline(t.replace(/^[-*·]\s+/, ''))}</li>`);
-      continue;
-    }
-    close();
-    out.push(`<p>${formatInline(t.replace(/<span[^>]*>■<\/span>/g, ' ■'))}</p>`);
+  if (state.previewPlatform === 'xhs') {
+    card.classList.add('xhs-mode');
+    card.innerHTML = renderXhsPreviewHtml(renderXhsCards(ast, opts));
+  } else if (state.previewPlatform === 'x') {
+    card.classList.add('x-mode');
+    card.innerHTML = renderXThreadPreviewHtml(renderXThread(ast));
+  } else {
+    card.innerHTML = renderWechatHtml(ast, { ...opts, forClipboard: false });
   }
-  close();
-  return out.join('\n');
+}
+
+async function copyForCurrentPlatform() {
+  const ast = parseMarkdownAst($('editor').value);
+  const opts = {
+    slug: state.activeSlug,
+    manifest: state.activeManifest,
+    title: $('titleInput').value || state.activeTitle,
+  };
+
+  try {
+    if (state.previewPlatform === 'xhs') {
+      await navigator.clipboard.writeText(renderXhsText(renderXhsCards(ast, opts)));
+      showToast('已复制小红书卡片文案');
+      return;
+    }
+    if (state.previewPlatform === 'x') {
+      await navigator.clipboard.writeText(renderXThreadText(renderXThread(ast)));
+      showToast('已复制 𝕏 Thread');
+      return;
+    }
+    const html = renderWechatHtml(ast, { ...opts, forClipboard: true });
+    const plain = astToPlainText(ast);
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
+        }),
+      ]);
+    } else {
+      await navigator.clipboard.writeText(html);
+    }
+    const localImgs = countLocalImages(ast, opts);
+    showToast(localImgs ? `已复制公众号排版（含 ${localImgs} 张本地图，请上传后替换）` : '已复制公众号富文本排版', 2400);
+  } catch {
+    showToast('复制失败');
+  }
 }
 
 function updateStatusBar() {
@@ -217,11 +259,6 @@ function renderSheetList() {
   $('sheetList').querySelectorAll('[data-slug]').forEach((btn) => {
     btn.addEventListener('click', () => openArticle(btn.dataset.slug));
   });
-}
-
-function renderPreview() {
-  if (!state.previewOpen) return;
-  $('previewCard').innerHTML = mdToPreviewHtml($('editor').value);
 }
 
 function renderRadar() {
@@ -644,6 +681,16 @@ function bindEvents() {
   $('articleSearch').addEventListener('input', renderSheetList);
   $('btnToggleSheets').addEventListener('click', () => $('view-write').classList.toggle('collapsed'));
   $('btnTogglePreview').addEventListener('click', () => togglePreview());
+  document.querySelectorAll('.pv-tab[data-platform]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.previewPlatform = btn.dataset.platform;
+      localStorage.setItem('cde.previewPlatform', state.previewPlatform);
+      renderPreviewControls();
+      renderPreview();
+    });
+  });
+  $('btnCopyPlatform').addEventListener('click', copyForCurrentPlatform);
+  renderPreviewControls();
   $('btnReloadRadar').addEventListener('click', loadPlugins);
   $('btnRefreshReview').addEventListener('click', loadC7s);
   $('btnRefreshPlugins').addEventListener('click', loadPlugins);

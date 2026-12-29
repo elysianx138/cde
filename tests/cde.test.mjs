@@ -7,6 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  countLocalImages,
+  parseMarkdownAst,
+  renderWechatHtml,
+  renderXThread,
+  renderXhsCards,
+  xWeightedLength,
+} from '../public/publish.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VALID_SLOTS = new Set(['radar', 'style', 'agent', 'publish', 'analytics']);
@@ -23,9 +31,11 @@ function getFreePort() {
   });
 }
 
-function rawGet(port, rawPath) {
+function rawRequest(port, method, rawPath, body = null) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method: 'GET' }, (res) => {
+    const payload = body === null ? null : JSON.stringify(body);
+    const headers = payload === null ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) };
+    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({
@@ -35,8 +45,13 @@ function rawGet(port, rawPath) {
       }));
     });
     req.on('error', reject);
+    if (payload !== null) req.write(payload);
     req.end();
   });
+}
+
+function rawGet(port, rawPath) {
+  return rawRequest(port, 'GET', rawPath);
 }
 
 async function waitForHealth(port, timeoutMs = 4000) {
@@ -97,9 +112,10 @@ test('package.json maintains zero external dependencies', () => {
   assert.ok(pkg.scripts?.test, 'package.json must define test script');
 });
 
-test('server.mjs and public/app.js pass syntax check', () => {
+test('server.mjs, public/app.js, and public/publish.js pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
 });
 
 test('plugins/*.json satisfy plugin contract', () => {
@@ -182,9 +198,88 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const badEncoding = await rawGet(port, '/api/articles/%E0%A4%A');
     assert.equal(badEncoding.status, 400);
     assert.equal(JSON.parse(badEncoding.body).error, 'Invalid URL encoding');
+
+    const created = await rawRequest(port, 'POST', '/api/articles', { title: '新草稿' });
+    assert.equal(created.status, 201);
+    const listed = await rawGet(port, '/api/articles');
+    const hit = JSON.parse(listed.body).articles.find((a) => a.title === '新草稿');
+    assert.ok(hit, 'created article must appear in list');
+    assert.equal(hit.status, 'drafting', 'newly created articles must default to drafting status');
   } finally {
     child.kill();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('publish.js parses semantic AST and normalizes output cleanly per platform', () => {
+  const sample = [
+    '# 主标题',
+    '',
+    '这是 **加粗**、*斜体*、~~删除~~、`code` 和 [安全链接](https://example.com) 与 [危险链接](javascript:alert(1))。',
+    '',
+    '## 小节标题',
+    '',
+    '> 一句引用文字 <script>alert(1)</script>',
+    '',
+    '- 列表一',
+    '- 列表二',
+    '',
+    '1. 步骤一',
+    '2. 步骤二',
+    '',
+    '| 列A | 列B |',
+    '| --- | --- |',
+    '| 值1 | 值2 |',
+    '',
+    '```js',
+    'const x = 1;',
+    '```',
+    '',
+    '【此处插入图片：图1】',
+    '',
+    '---',
+    '',
+    '收尾段落。'.repeat(40),
+  ].join('\n');
+
+  const ast = parseMarkdownAst(sample);
+  const types = new Set(ast.map((b) => b.type));
+  for (const expected of ['heading', 'paragraph', 'blockquote', 'list', 'table', 'code', 'image_placeholder', 'hr']) {
+    assert.ok(types.has(expected), `AST missing block type ${expected}`);
+  }
+
+  const opts = {
+    slug: 'demo',
+    title: '主标题',
+    manifest: { images: [{ placeholder: '【此处插入图片：图1】', file: 'cover.png', caption: '配图' }] },
+  };
+  assert.equal(countLocalImages(ast, opts), 1);
+
+  // WeChat adapter: inline CSS, full layout, safe links & XSS escaping
+  const wxPreview = renderWechatHtml(ast, { ...opts, forClipboard: false });
+  assert.ok(wxPreview.includes('/api/articles/demo/asset/cover.png'), 'WeChat preview should resolve local image URL');
+  assert.ok(!wxPreview.includes('<script>'), 'raw HTML must be escaped');
+  assert.ok(!wxPreview.includes('javascript:'), 'javascript: URLs must be stripped');
+  assert.ok(!/<style\b/i.test(wxPreview), 'WeChat HTML must not rely on <style> tags');
+  assert.ok(!/\sclass=/i.test(wxPreview), 'WeChat HTML must use inline styles only');
+
+  const wxClip = renderWechatHtml(ast, { ...opts, forClipboard: true });
+  assert.ok(!wxClip.includes('/api/articles/demo/asset/'), 'clipboard HTML must not leak localhost asset URLs');
+  assert.ok(wxClip.includes('cover.png'), 'clipboard HTML should remind user about local image file');
+
+  // Xiaohongshu adapter
+  const cards = renderXhsCards(ast, opts);
+  assert.ok(cards.length >= 2, 'expected cover + body XHS cards');
+  assert.equal(cards[0].type, 'cover');
+  assert.equal(cards[0].coverImg?.file, 'cover.png');
+  assert.equal(cards[cards.length - 1].index, cards.length);
+
+  // X Thread adapter
+  const thread = renderXThread(ast);
+  assert.ok(thread.length >= 2, 'long article should split into multiple X posts');
+  for (const post of thread) {
+    assert.ok(post.weight <= 280, `X post ${post.index} exceeds 280 weighted chars: ${post.weight}`);
+    assert.equal(post.weight, xWeightedLength(post.text));
   }
 });
 

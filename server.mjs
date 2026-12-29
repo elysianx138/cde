@@ -233,7 +233,7 @@ function readArticle(slug) {
   };
 }
 
-function saveArticle(slug, content, title) {
+function saveArticle(slug, content, title, initialStatus = null) {
   const dir = safeJoin(ARTICLES_DIR, slug);
   if (!dir) return null;
   fs.mkdirSync(dir, { recursive: true });
@@ -260,6 +260,9 @@ function saveArticle(slug, content, title) {
   if (title && typeof title === 'string' && title.trim()) {
     const nextManifest = manifest && typeof manifest === 'object' ? { ...manifest } : { markdown: mdName, images: [] };
     nextManifest.title = title.trim();
+    if (!manifest && initialStatus) {
+      nextManifest.status = initialStatus;
+    }
     fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + '\n', 'utf8');
     manifest = nextManifest;
   }
@@ -362,7 +365,7 @@ const server = http.createServer(async (req, res) => {
       const slug = sanitizeSlug(payload.title || payload.slug);
       const title = String(payload.title || slug).trim();
       const initial = `# ${title}\n\n在这里开始写作，或点击右侧 **✦** 与 Gemini / Antigravity 讨论选题与结构。\n`;
-      const saved = saveArticle(slug, initial, title);
+      const saved = saveArticle(slug, initial, title, 'drafting');
       if (!saved) return sendJson(res, 400, { error: 'Invalid article path' });
       return sendJson(res, 201, { article: saved, content: initial });
     }
