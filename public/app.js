@@ -69,6 +69,12 @@ const state = {
     syncSeq: 0,
     returnFocusEl: null,
   },
+  update: {
+    open: false,
+    returnFocusEl: null,
+    notifiedVersion: localStorage.getItem('cde.notifiedUpdate') || '',
+    info: null,
+  },
 };
 
 function localDayKey(date) {
@@ -791,6 +797,7 @@ function closeNewArticleModal() {
 function createArticle() {
   closePalette();
   closePublishModal();
+  closeUpdateModal();
   $('newArticleMask').hidden = false;
   $('newArticleInput').value = '';
   $('newArticleInput').focus();
@@ -852,6 +859,7 @@ function buildCommands() {
     { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
     { label: '打开排版基准测试稿（Acid Test）', grp: '操作', key: '', run: openAcidTestFixture },
     { label: isDesktopMode() ? '多平台发布 (桌面内置)' : '多平台发布 (COSE)', grp: '操作', key: '', run: openPublishModal },
+    ...(isDesktopMode() ? [{ label: '检查桌面版更新', grp: '操作', key: '', run: () => openUpdateModal({ check: true }) }] : []),
     { label: '收起 / 展开稿件列表', grp: '操作', key: 'Ctrl B', run: () => $('view-write').classList.toggle('collapsed') },
     { label: '打开 / 收起 AI 对话', grp: '操作', key: 'Ctrl J', run: () => toggleAi() },
     { label: '复制 Markdown', grp: '操作', key: '', run: () => $('btnCopyMd').click() },
@@ -888,6 +896,7 @@ function runPalette(idx) {
 function openPalette() {
   closeNewArticleModal();
   closePublishModal();
+  closeUpdateModal();
   $('paletteMask').hidden = false;
   $('paletteInput').value = '';
   state.paletteIdx = 0;
@@ -1273,6 +1282,7 @@ async function openPublishModal() {
   state.publish.returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   closePalette();
   closeNewArticleModal();
+  closeUpdateModal();
   if (state.publish.syncing || state.publish.abortCtrl) {
     stopActivePublishSync();
   }
@@ -1445,6 +1455,219 @@ coseBridge.onStateChange((isConnected) => {
   }
 });
 
+/* Desktop Software Updater UI (GitHub Releases, desktop-only) */
+function fmtMb(bytes) {
+  if (!bytes || bytes <= 0) return '0 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderUpdateIndicators() {
+  const info = state.update.info;
+  const pill = $('sbUpdate');
+  const sep = $('sbUpdateSep');
+  if (!isDesktopMode() || !info) {
+    if (pill) pill.hidden = true;
+    if (sep) sep.hidden = true;
+    return;
+  }
+
+  if (info.status === 'downloading') {
+    pill.textContent = info.totalBytes > 0 ? `↓ 更新下载 ${info.percent}%` : '↓ 正在下载更新…';
+    pill.hidden = false;
+    sep.hidden = false;
+  } else if (info.status === 'downloaded' && info.hasUpdate) {
+    pill.textContent = `✓ v${info.latestVersion} 待安装`;
+    pill.hidden = false;
+    sep.hidden = false;
+  } else if (info.hasUpdate) {
+    pill.textContent = `↑ v${info.latestVersion} 可更新`;
+    pill.hidden = false;
+    sep.hidden = false;
+  } else {
+    pill.hidden = true;
+    sep.hidden = true;
+  }
+}
+
+function renderUpdateModal() {
+  renderUpdateIndicators();
+  if (!state.update.open) return;
+
+  const info = state.update.info || {
+    status: 'idle',
+    currentVersion: '—',
+    latestVersion: '—',
+    hasUpdate: false,
+    releaseUrl: 'https://github.com/elysianx138/cde/releases',
+    notes: '',
+    asset: null,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    error: '',
+  };
+
+  $('updVersionMeta').textContent = info.hasUpdate
+    ? `v${info.currentVersion} → v${info.latestVersion}`
+    : `当前 v${info.currentVersion}`;
+
+  const linkEl = $('updReleaseLink');
+  const safeHref = safeExternalUrl(info.releaseUrl) || 'https://github.com/elysianx138/cde/releases';
+  linkEl.href = safeHref;
+
+  const statusEl = $('updStatusLine');
+  const progWrap = $('updProgressWrap');
+  const progBar = $('updProgressBar');
+  const notesEl = $('updNotes');
+  const recheckBtn = $('btnRecheckUpdate');
+  const cancelBtn = $('btnCancelUpdate');
+  const actionBtn = $('btnActionUpdate');
+
+  statusEl.classList.remove('err');
+  progWrap.hidden = true;
+  recheckBtn.disabled = info.status === 'checking' || info.status === 'downloading';
+  cancelBtn.textContent = info.status === 'downloading' ? '取消下载' : '关闭';
+
+  if (info.status === 'checking') {
+    statusEl.textContent = '正在检查 GitHub Releases 最新版本…';
+    actionBtn.disabled = true;
+    actionBtn.textContent = '检查中…';
+  } else if (info.status === 'downloading') {
+    const pct = info.totalBytes > 0 ? `${info.percent}%（${fmtMb(info.downloadedBytes)} / ${fmtMb(info.totalBytes)}）` : fmtMb(info.downloadedBytes);
+    statusEl.textContent = `正在下载 ${info.asset?.name || '安装包'} · ${pct}`;
+    progWrap.hidden = false;
+    progBar.style.width = `${Math.max(0, Math.min(100, info.percent || 0))}%`;
+    actionBtn.disabled = true;
+    actionBtn.textContent = '下载中…';
+  } else if (info.status === 'downloaded' && info.hasUpdate) {
+    const kind = info.asset?.kind;
+    const verifiedTag = info.asset?.sha256 ? '并完成 SHA-256 校验' : '';
+    statusEl.textContent = kind === 'portable'
+      ? `v${info.latestVersion} 便携包已下载${verifiedTag}。`
+      : `v${info.latestVersion} 安装包已下载${verifiedTag}（保留原有稿件与配置）。`;
+    actionBtn.disabled = false;
+    actionBtn.textContent = kind === 'portable' ? '定位新版文件' : (kind === 'dmg' ? '打开 DMG 安装' : '立即安装并重启');
+  } else if (info.status === 'available' && info.hasUpdate) {
+    if (info.asset) {
+      statusEl.textContent = `发现新版本 v${info.latestVersion}（${info.asset.name}${info.asset.size ? ` · ${fmtMb(info.asset.size)}` : ''}）。`;
+      actionBtn.disabled = false;
+      actionBtn.textContent = '下载更新';
+    } else {
+      statusEl.textContent = `发现新版本 v${info.latestVersion}，请前往 GitHub Releases 手动下载对应系统安装包。`;
+      actionBtn.disabled = false;
+      actionBtn.textContent = '前往 Releases';
+    }
+  } else if (info.status === 'error') {
+    statusEl.classList.add('err');
+    statusEl.textContent = info.error || '检查更新失败，请稍后重试。';
+    actionBtn.disabled = false;
+    actionBtn.textContent = info.hasUpdate && info.asset ? '重试下载' : '重新检查';
+  } else if (info.status === 'up-to-date') {
+    statusEl.textContent = `当前已是最新版本（v${info.currentVersion}）。`;
+    actionBtn.disabled = false;
+    actionBtn.textContent = '重新检查';
+  } else {
+    statusEl.textContent = '点击检查 GitHub Releases 最新桌面版本。';
+    actionBtn.disabled = false;
+    actionBtn.textContent = '检查更新';
+  }
+
+  if (info.notes && info.hasUpdate) {
+    notesEl.textContent = info.notes;
+    notesEl.hidden = false;
+  } else {
+    notesEl.hidden = true;
+    notesEl.textContent = '';
+  }
+}
+
+function handleDesktopUpdateState(nextInfo) {
+  if (!nextInfo || typeof nextInfo !== 'object') return;
+  const prevHasUpdate = Boolean(state.update.info?.hasUpdate);
+  state.update.info = nextInfo;
+  renderUpdateModal();
+
+  // Gentle non-blocking toast once per new version when background check discovers an update
+  if (nextInfo.hasUpdate && !prevHasUpdate && !state.update.open && nextInfo.latestVersion && state.update.notifiedVersion !== nextInfo.latestVersion) {
+    state.update.notifiedVersion = nextInfo.latestVersion;
+    try { localStorage.setItem('cde.notifiedUpdate', nextInfo.latestVersion); } catch { /* ignore */ }
+    showToast(`发现 CDE 新版本 v${nextInfo.latestVersion}，点击右下角可一键更新`, 3600);
+  }
+}
+
+async function openUpdateModal({ check = false } = {}) {
+  if (!isDesktopMode()) return;
+  if (!state.update.open) {
+    state.update.returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
+  closePalette();
+  closeNewArticleModal();
+  closePublishModal();
+  state.update.open = true;
+  $('updateMask').hidden = false;
+  if (!state.update.info && desktopBridge.getUpdateState) {
+    try { state.update.info = await desktopBridge.getUpdateState(); } catch { /* ignore */ }
+  }
+  renderUpdateModal();
+  $('btnCloseUpdate')?.focus();
+  if (check && desktopBridge.checkForUpdates) {
+    try {
+      const latest = await desktopBridge.checkForUpdates();
+      handleDesktopUpdateState(latest);
+    } catch { /* handled by state */ }
+  }
+}
+
+function closeUpdateModal() {
+  if (!state.update.open) return;
+  state.update.open = false;
+  $('updateMask').hidden = true;
+  if (state.update.returnFocusEl?.isConnected) {
+    state.update.returnFocusEl.focus();
+  }
+  state.update.returnFocusEl = null;
+}
+
+async function handleUpdatePrimaryAction() {
+  if (!isDesktopMode()) return;
+  const info = state.update.info;
+  const actionBtn = $('btnActionUpdate');
+  try {
+    if (!info || info.status === 'idle' || info.status === 'up-to-date' || (info.status === 'error' && !info.hasUpdate)) {
+      const res = await desktopBridge.checkForUpdates();
+      handleDesktopUpdateState(res);
+      return;
+    }
+    if (info.status === 'available' || (info.status === 'error' && info.hasUpdate)) {
+      if (!info.asset) {
+        const href = safeExternalUrl(info.releaseUrl) || 'https://github.com/elysianx138/cde/releases';
+        window.open(href, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      const res = await desktopBridge.downloadUpdate();
+      handleDesktopUpdateState(res);
+      return;
+    }
+    if (info.status === 'downloaded') {
+      actionBtn.disabled = true;
+      const res = await desktopBridge.installUpdate();
+      if (res?.message) showToast(res.message, 2800);
+      if (!res?.ok || res?.action !== 'quitting') {
+        renderUpdateModal();
+      }
+    }
+  } catch (err) {
+    showToast(`更新操作失败：${err?.message || '请重试'}`, 2600);
+    renderUpdateModal();
+  }
+}
+
+if (isDesktopMode() && desktopBridge.onUpdateState) {
+  desktopBridge.onUpdateState(handleDesktopUpdateState);
+  desktopBridge.onOpenUpdateModal?.(() => openUpdateModal({ check: false }));
+  desktopBridge.getUpdateState?.().then(handleDesktopUpdateState).catch(() => {});
+}
+
 function bindEvents() {
   document.querySelectorAll('.rail-btn[data-view]').forEach((b) => {
     b.addEventListener('click', () => switchView(b.dataset.view));
@@ -1512,6 +1735,31 @@ function bindEvents() {
     showToast(ok ? '已复制 Markdown' : '复制失败');
   });
   $('btnOpenDoocs').addEventListener('click', openPublishModal);
+  $('sbUpdate').addEventListener('click', () => openUpdateModal({ check: false }));
+  $('btnCloseUpdate').addEventListener('click', closeUpdateModal);
+  $('updateMask').addEventListener('click', (e) => { if (e.target === $('updateMask')) closeUpdateModal(); });
+  $('btnCancelUpdate').addEventListener('click', async () => {
+    if (state.update.info?.status === 'downloading' && desktopBridge?.cancelUpdateDownload) {
+      try {
+        const res = await desktopBridge.cancelUpdateDownload();
+        handleDesktopUpdateState(res);
+      } catch {
+        showToast('取消下载失败');
+      }
+    } else {
+      closeUpdateModal();
+    }
+  });
+  $('btnRecheckUpdate').addEventListener('click', async () => {
+    if (!desktopBridge?.checkForUpdates) return;
+    try {
+      const res = await desktopBridge.checkForUpdates();
+      handleDesktopUpdateState(res);
+    } catch {
+      showToast('检查更新失败');
+    }
+  });
+  $('btnActionUpdate').addEventListener('click', handleUpdatePrimaryAction);
   $('btnClosePublish').addEventListener('click', closePublishModal);
   $('btnCancelPublish').addEventListener('click', closePublishModal);
   $('publishMask').addEventListener('click', (e) => { if (e.target === $('publishMask')) closePublishModal(); });
@@ -1562,13 +1810,14 @@ function bindEvents() {
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); switchView('write'); togglePreview(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); $('view-write').classList.toggle('collapsed'); return; }
     if (e.key === 'Escape') {
-      if (!$('publishMask').hidden) closePublishModal();
+      if (!$('updateMask').hidden) closeUpdateModal();
+      else if (!$('publishMask').hidden) closePublishModal();
       else if (!$('newArticleMask').hidden) closeNewArticleModal();
       else if (!$('paletteMask').hidden) closePalette();
       else if ($('aiDrawer').classList.contains('open')) toggleAi(false);
       return;
     }
-    const modalOpen = !$('publishMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
+    const modalOpen = !$('updateMask').hidden || !$('publishMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
     const tag = document.activeElement?.tagName;
     if (!modalOpen && !mod && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') {
       const idx = Number(e.key) - 1;

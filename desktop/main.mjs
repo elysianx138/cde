@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDesktopPublisher } from './publisher.mjs';
+import { createDesktopUpdater } from './updater.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +25,17 @@ const publisher = createDesktopPublisher({
   protocolsDir: PROTOCOLS_DIR,
   iconPath: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
 });
+
+const updater = createDesktopUpdater({
+  onStateChange(snapshot) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('cde:update:state', snapshot);
+    }
+  },
+});
+
+let startupUpdateTimer = null;
+let startupUpdateScheduled = false;
 
 let mainWindow = null;
 let kernelProc = null;
@@ -311,6 +323,30 @@ function buildMenu() {
         { role: 'togglefullscreen', label: '全屏' },
       ],
     },
+    {
+      label: '帮助',
+      submenu: [
+        {
+          label: '检查更新…',
+          click: async () => {
+            await ensureMainWindow();
+            if (!mainWindow || mainWindow.isDestroyed()) return;
+            const notify = () => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('cde:update:open-modal');
+              }
+            };
+            if (mainWindow.webContents.isLoading()) {
+              mainWindow.webContents.once('did-finish-load', notify);
+            } else {
+              notify();
+            }
+            updater.checkForUpdates({ silent: false });
+          },
+        },
+        { label: `关于 CDE v${app.getVersion()}`, enabled: false },
+      ],
+    },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -349,6 +385,31 @@ function registerPublishIpc() {
     if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
     return publisher.cancelPublish();
   });
+
+  ipcMain.handle('cde:update:get', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return updater.getState();
+  });
+
+  ipcMain.handle('cde:update:check', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return updater.checkForUpdates({ silent: false });
+  });
+
+  ipcMain.handle('cde:update:download', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return updater.downloadUpdate();
+  });
+
+  ipcMain.handle('cde:update:install', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return updater.installUpdate();
+  });
+
+  ipcMain.handle('cde:update:cancel', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return updater.cancelDownload();
+  });
 }
 
 function createWindow(url) {
@@ -386,6 +447,15 @@ function createWindow(url) {
   win.on('closed', () => {
     publisher.cancelPublish();
     if (mainWindow === win) mainWindow = null;
+  });
+
+  win.webContents.once('did-finish-load', () => {
+    if (startupUpdateScheduled || isQuitting) return;
+    startupUpdateScheduled = true;
+    startupUpdateTimer = setTimeout(() => {
+      startupUpdateTimer = null;
+      if (!isQuitting) updater.checkForUpdates({ silent: true });
+    }, 4000);
   });
 
   mainWindow = win;
@@ -430,6 +500,11 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    if (startupUpdateTimer) {
+      clearTimeout(startupUpdateTimer);
+      startupUpdateTimer = null;
+    }
+    updater.destroy();
     publisher.closeAll();
     stopKernel();
   });
