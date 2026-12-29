@@ -1,25 +1,25 @@
-const THEMES = [
-  { id: 'editorial', label: '简约黑白' },
-  { id: 'amber', label: '外刊暗金' },
-  { id: 'emerald', label: '静谧绿' },
-];
+const VIEWS = ['overview', 'write', 'radar', 'calendar', 'review', 'plugins'];
+const IMG_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>';
 
 const state = {
+  view: 'write',
   articles: [],
   activeSlug: null,
   activeTitle: '',
-  platform: 'wechat',
+  activeManifest: null,
+  filter: 'all',
   plugins: [],
-  themeIdx: 0,
-  dirty: false,
+  c7s: null,
+  previewOpen: false,
   saveTimer: null,
-  aiPinned: false,
+  paletteItems: [],
+  paletteIdx: 0,
 };
 
 const $ = (id) => document.getElementById(id);
 
-function escapeHtml(str) {
-  return String(str ?? '')
+function esc(s) {
+  return String(s ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -27,7 +27,11 @@ function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
-function showToast(msg, ms = 1800) {
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString('en-US');
+}
+
+function showToast(msg, ms = 1600) {
   const el = $('toast');
   el.textContent = msg;
   el.hidden = false;
@@ -35,392 +39,555 @@ function showToast(msg, ms = 1800) {
   showToast._t = setTimeout(() => { el.hidden = true; }, ms);
 }
 
-function logHarness(line) {
-  const ts = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  state.harnessLogs.unshift(`[${ts}] ${line}`);
-  if (state.harnessLogs.length > 40) state.harnessLogs.pop();
+function assetUrl(slug, file) {
+  return `/api/articles/${encodeURIComponent(slug)}/asset/${encodeURIComponent(file)}`;
+}
+
+/* Live Markdown Syntax Highlighting (keeps exact text metrics with transparent textarea) */
+function highlightMd(raw) {
+  const lines = String(raw || '').split('\n');
+  const out = lines.map((line) => {
+    if (/^#{1,6}\s/.test(line)) {
+      const m = line.match(/^(#{1,6}\s)(.*)$/);
+      return `<span class="md-tok">${esc(m[1])}</span><span class="md-h">${esc(m[2])}</span>`;
+    }
+    if (/^---+$/.test(line.trim())) {
+      return `<span class="md-hr">${esc(line)}</span>`;
+    }
+    if (/^【此处插入图片/.test(line.trim())) {
+      return `<span class="md-img">${esc(line)}</span>`;
+    }
+    if (/^<[^>]+>/.test(line.trim())) {
+      return `<span class="md-html">${esc(line)}</span>`;
+    }
+    let s = esc(line);
+    s = s.replace(/(\*\*)([^*]+)(\*\*)/g, '<span class="md-tok">$1</span><span class="md-bold">$2</span><span class="md-tok">$3</span>');
+    s = s.replace(/(\[[^\]]+\]\([^)]+\))/g, '<span class="md-link">$1</span>');
+    if (/^&gt;\s?/.test(s)) return `<span class="md-quote">${s}</span>`;
+    return s;
+  });
+  return out.join('\n') + '\n';
+}
+
+function syncEditorHighlight() {
+  const val = $('editor').value;
+  $('mdHighlight').innerHTML = highlightMd(val);
+  // Keep textarea height in sync with highlighted content for clean outer scrolling
+  $('editor').style.height = 'auto';
+  const h = Math.max($('mdHighlight').scrollHeight, $('editor').scrollHeight, 520);
+  $('editor').style.height = `${h}px`;
 }
 
 function formatInline(raw) {
-  let s = escapeHtml(raw);
-  // Images ![alt](https://...)
+  let s = esc(raw);
   s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img alt="$1" src="$2" />');
-  // Links [text](https://...)
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  // Bold **text**
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  // Inline code `text`
   s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
   return s;
 }
 
-function stripLeadingHtmlTitle(md) {
-  return md.replace(/^\s*<p[^>]*>([\s\S]*?)<\/p>\s*/i, '# $1\n\n');
-}
-
-function markdownToWechatHtml(rawMd) {
-  const md = stripLeadingHtmlTitle(rawMd || '');
-  const lines = md.split(/\r?\n/);
+function mdToPreviewHtml(rawMd) {
+  const md = String(rawMd || '').replace(/^\s*<p[^>]*>([\s\S]*?)<\/p>\s*/i, '# $1\n\n');
+  const images = Array.isArray(state.activeManifest?.images) ? state.activeManifest.images : [];
   const out = [];
   let inList = false;
+  const close = () => { if (inList) { out.push('</ul>'); inList = false; } };
 
-  const closeList = () => {
-    if (inList) {
-      out.push('</ul>');
-      inList = false;
-    }
-  };
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      closeList();
-      continue;
-    }
-    if (/^---+$/.test(trimmed)) {
-      closeList();
-      out.push('<hr />');
-      continue;
-    }
-    if (/^【此处插入图片/.test(trimmed)) {
-      closeList();
-      out.push(`<div class="img-placeholder">${escapeHtml(trimmed)}</div>`);
-      continue;
-    }
-    if (/^######\s+/.test(trimmed)) {
-      closeList();
-      out.push(`<h6>${formatInline(trimmed.replace(/^######\s+/, ''))}</h6>`);
-      continue;
-    }
-    if (/^###\s+/.test(trimmed)) {
-      closeList();
-      out.push(`<h3>${formatInline(trimmed.replace(/^###\s+/, ''))}</h3>`);
-      continue;
-    }
-    if (/^##\s+/.test(trimmed)) {
-      closeList();
-      out.push(`<h2>${formatInline(trimmed.replace(/^##\s+/, ''))}</h2>`);
-      continue;
-    }
-    if (/^#\s+/.test(trimmed)) {
-      closeList();
-      out.push(`<h1>${formatInline(trimmed.replace(/^#\s+/, ''))}</h1>`);
-      continue;
-    }
-    if (/^>\s?/.test(trimmed)) {
-      closeList();
-      out.push(`<blockquote>${formatInline(trimmed.replace(/^>\s?/, ''))}</blockquote>`);
-      continue;
-    }
-    if (/^[-*·]\s+/.test(trimmed)) {
-      if (!inList) {
-        out.push('<ul>');
-        inList = true;
+  for (const line of md.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) { close(); continue; }
+    if (/^---+$/.test(t)) { close(); out.push('<hr />'); continue; }
+    if (/^【此处插入图片/.test(t)) {
+      close();
+      const hit = images.find((im) => im && im.placeholder === t && im.file);
+      if (hit && state.activeSlug) {
+        out.push(`<figure><img src="${assetUrl(state.activeSlug, hit.file)}" alt="${esc(hit.caption || '')}" />${hit.caption ? `<figcaption>${esc(hit.caption)}</figcaption>` : ''}</figure>`);
+      } else {
+        out.push(`<div class="img-ph">${esc(t)}</div>`);
       }
-      out.push(`<li>${formatInline(trimmed.replace(/^[-*·]\s+/, ''))}</li>`);
       continue;
     }
-    closeList();
-    // Clean stray end marker span if present
-    const cleaned = trimmed.replace(/<span[^>]*>■<\/span>/g, ' ■');
-    out.push(`<p>${formatInline(cleaned)}</p>`);
+    if (/^######\s+/.test(t)) { close(); out.push(`<h6>${formatInline(t.slice(7))}</h6>`); continue; }
+    if (/^###\s+/.test(t)) { close(); out.push(`<h3>${formatInline(t.slice(4))}</h3>`); continue; }
+    if (/^##\s+/.test(t)) { close(); out.push(`<h2>${formatInline(t.slice(3))}</h2>`); continue; }
+    if (/^#\s+/.test(t)) { close(); out.push(`<h1>${formatInline(t.slice(2))}</h1>`); continue; }
+    if (/^[-*·]\s+/.test(t)) {
+      if (!inList) { out.push('<ul>'); inList = true; }
+      out.push(`<li>${formatInline(t.replace(/^[-*·]\s+/, ''))}</li>`);
+      continue;
+    }
+    close();
+    out.push(`<p>${formatInline(t.replace(/<span[^>]*>■<\/span>/g, ' ■'))}</p>`);
   }
-  closeList();
+  close();
   return out.join('\n');
 }
 
-function splitForXhs(rawMd, title) {
-  const clean = stripLeadingHtmlTitle(rawMd || '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/【此处插入图片[^】]*】/g, '')
-    .trim();
-  const sections = clean
-    .split(/\n(?=###\s+|\n---)/)
-    .map((s) => s.replace(/^---\s*/, '').trim())
-    .filter((s) => s.length > 15);
-  return {
-    title: title || '未命名笔记',
-    cards: sections.slice(0, 6),
-  };
+function updateStatusBar() {
+  const raw = $('editor').value || '';
+  const words = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
+  const mins = Math.max(1, Math.round(words / 450));
+  const imgs = Array.isArray(state.activeManifest?.images) ? state.activeManifest.images.length : 0;
+  $('sbWords').textContent = `${fmtNum(words)} 字`;
+  $('sbReadTime').textContent = `${mins} 分钟`;
+  $('sbImages').textContent = `${imgs} 图`;
+
+  $('sbPlugins').innerHTML = state.plugins.map((p) => {
+    const ok = p.status === 'online' || p.status === 'ready';
+    const warn = p.status === 'standby';
+    const short = p.id === 'trendradar' ? 'Radar' : p.id === 'doocs-md' ? 'Doocs' : p.id === 'c7s-analytics' ? 'c7s' : p.id === 'agent-gemini' ? 'Gemini' : 'Style';
+    return `<button class="sb-plug" data-go-plugins="1" type="button"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${short}</button>`;
+  }).join('');
+  $('sbPlugins').querySelectorAll('[data-go-plugins]').forEach((b) => {
+    b.addEventListener('click', () => switchView('plugins'));
+  });
+
+  $('aiCtxPre').textContent = JSON.stringify({
+    article: state.activeSlug,
+    title: state.activeTitle,
+    words,
+    images: imgs,
+  }, null, 2);
 }
 
-function splitForXThread(rawMd, title) {
-  const clean = stripLeadingHtmlTitle(rawMd || '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/【此处插入图片[^】]*】/g, '')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
-    .replace(/^#+\s*/gm, '')
-    .replace(/^---$/gm, '')
-    .trim();
+function switchView(view) {
+  if (!VIEWS.includes(view)) return;
+  state.view = view;
+  document.querySelectorAll('.rail-btn[data-view]').forEach((el) => {
+    el.classList.toggle('active', el.dataset.view === view);
+  });
+  document.querySelectorAll('.view').forEach((el) => {
+    el.classList.toggle('active', el.id === `view-${view}`);
+  });
+  if (view === 'overview') renderOverview();
+  if (view === 'radar') renderRadar();
+  if (view === 'calendar') renderCalendar();
+  if (view === 'review') renderReview();
+  if (view === 'plugins') renderPlugins();
+}
 
-  const paras = clean.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const norm = (s) => s.replace(/\s+/g, '').replace(/[，。！？、：；“”‘’]/g, '');
-  const titleNorm = title ? norm(title) : '';
-  if (titleNorm && paras.length && norm(paras[0]) === titleNorm) {
-    paras.shift();
+function renderSheetList() {
+  const q = ($('articleSearch').value || '').trim().toLowerCase();
+  const filtered = state.articles.filter((a) => {
+    if (state.filter === 'ready' && a.status !== 'ready') return false;
+    if (state.filter === 'drafting' && a.status === 'ready') return false;
+    if (!q) return true;
+    return a.title.toLowerCase().includes(q) || a.slug.toLowerCase().includes(q);
+  });
+  $('listCount').textContent = `${filtered.length} 篇稿件`;
+
+  $('sheetList').innerHTML = filtered.map((a) => {
+    const active = a.slug === state.activeSlug ? 'active' : '';
+    const thumb = a.cover
+      ? `<img src="${assetUrl(a.slug, a.cover)}" alt="" loading="lazy" />`
+      : IMG_ICON;
+    const dotCls = a.status === 'published' ? 'published' : a.status === 'ready' ? 'ready' : '';
+    return `
+      <button class="sheet-row ${active}" data-slug="${esc(a.slug)}" type="button">
+        <span class="thumb">${thumb}</span>
+        <div class="row-body">
+          <div class="row-title">${esc(a.title)}</div>
+          <div class="row-meta">
+            <i class="st-dot ${dotCls}"></i>
+            <span>${fmtNum(a.wordCount || 0)} 字</span>
+            <span>·</span>
+            <span>${a.imagesCount || 0} 图</span>
+            <span>·</span>
+            <span>${a.updatedAt.slice(5, 10)}</span>
+          </div>
+        </div>
+      </button>`;
+  }).join('') || '<div class="empty-line">无匹配稿件</div>';
+
+  $('sheetList').querySelectorAll('[data-slug]').forEach((btn) => {
+    btn.addEventListener('click', () => openArticle(btn.dataset.slug));
+  });
+}
+
+function renderActivityChart() {
+  const days = [];
+  const counts = new Map();
+  const now = new Date();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    days.push({ key, label: `${d.getMonth() + 1}/${d.getDate()}` });
+    counts.set(key, 0);
   }
-  const tweets = [];
-  let buf = title ? `${title}\n\n` : '';
-  for (const p of paras) {
-    if ((buf + p).length > 260 && buf.trim()) {
-      tweets.push(buf.trim());
-      buf = p + '\n\n';
-    } else {
-      buf += p + '\n\n';
-    }
-    if (tweets.length >= 6) break;
+  for (const a of state.articles) {
+    const key = a.updatedAt.slice(0, 10);
+    if (counts.has(key)) counts.set(key, counts.get(key) + 1);
   }
-  if (buf.trim() && tweets.length < 7) tweets.push(buf.trim());
-  return tweets.length ? tweets : ['在这里输入内容，自动切分为 𝕏 Thread…'];
+  const max = Math.max(1, ...counts.values());
+  const W = 720;
+  const H = 120;
+  const L = 12;
+  const R = 12;
+  const T = 18;
+  const B = 24;
+  const band = (W - L - R) / days.length;
+  const bw = Math.min(26, band * 0.56);
+
+  const bars = days.map((d, i) => {
+    const c = counts.get(d.key) || 0;
+    const x = L + i * band + (band - bw) / 2;
+    const bh = c > 0 ? Math.max(6, (c / max) * (H - T - B)) : 2;
+    const y = H - B - bh;
+    const fill = c > 0 ? '#0071e3' : 'rgba(0,0,0,0.08)';
+    // Enforce SVG x-axis anti-collision rule: skip near-last label when retaining final index
+    const isLast = i === days.length - 1;
+    const showLabel = isLast || (i % 3 === 0 && (days.length - 1 - i) >= 3);
+    const text = showLabel
+      ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 6}" text-anchor="${isLast ? 'end' : 'middle'}" font-size="10" fill="#86868b">${d.label}</text>`
+      : '';
+    const val = c > 0
+      ? `<text x="${(x + bw / 2).toFixed(1)}" y="${y - 5}" text-anchor="middle" font-size="10" fill="#515154">${c}</text>`
+      : '';
+    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}"><title>${d.key}: ${c} 篇</title></rect>${val}${text}`;
+  }).join('');
+
+  $('activityChart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${bars}</svg>`;
+}
+
+function renderOverview() {
+  const arr = state.articles;
+  const totalWords = arr.reduce((s, a) => s + (a.wordCount || 0), 0);
+  const totalImgs = arr.reduce((s, a) => s + (a.imagesCount || 0), 0);
+  const ready = arr.filter((a) => a.status === 'ready').length;
+  const drafting = arr.length - ready;
+  const online = state.plugins.filter((p) => p.status === 'online' || p.status === 'ready').length;
+
+  $('kpiCount').textContent = fmtNum(arr.length);
+  $('kpiStatusSub').textContent = `待发 ${ready} · 草稿 ${drafting}`;
+  $('kpiWords').textContent = fmtNum(totalWords);
+  $('kpiAvgWords').textContent = `均篇 ${arr.length ? fmtNum(Math.round(totalWords / arr.length)) : 0} 字`;
+  $('kpiImages').textContent = fmtNum(totalImgs);
+  $('kpiOnline').textContent = `${online}/${state.plugins.length || 5}`;
+
+  renderActivityChart();
+
+  $('ledgerCount').textContent = `共 ${arr.length} 篇`;
+  $('ledgerTable').innerHTML = arr.slice(0, 12).map((a) => {
+    const thumb = a.cover
+      ? `<img src="${assetUrl(a.slug, a.cover)}" alt="" loading="lazy" />`
+      : IMG_ICON;
+    const isReady = a.status === 'ready';
+    return `
+      <button class="ledger-row" data-open="${esc(a.slug)}" type="button">
+        <span class="thumb">${thumb}</span>
+        <div style="min-width:0">
+          <div class="lg-title">${esc(a.title)}</div>
+          <div class="lg-sub">${esc(a.excerpt || '暂无正文摘要')}</div>
+        </div>
+        <span class="lg-num hide-sm">${fmtNum(a.wordCount || 0)} 字</span>
+        <span class="lg-num hide-sm">${a.imagesCount || 0} 图</span>
+        <span class="lg-num hide-sm">${a.updatedAt.slice(5, 10)}</span>
+        <span class="lg-state ${isReady ? 'ready' : ''}"><i class="st-dot ${isReady ? 'ready' : ''}"></i>${isReady ? '待发' : '草稿'}</span>
+      </button>`;
+  }).join('');
+  $('ledgerTable').querySelectorAll('[data-open]').forEach((b) => {
+    b.addEventListener('click', () => { openArticle(b.dataset.open); switchView('write'); });
+  });
+
+  $('svcList').innerHTML = state.plugins.map((p) => {
+    const ok = p.status === 'online' || p.status === 'ready';
+    const warn = p.status === 'standby';
+    const label = ok ? (p.status === 'online' ? '在线' : '就绪') : (warn ? '待启动' : '离线');
+    return `
+      <div class="svc-row">
+        <span class="svc-name"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${esc(p.name)}</span>
+        <span class="lg-state ${ok ? 'online' : (warn ? 'warn' : '')}">${label}</span>
+      </div>`;
+  }).join('');
 }
 
 function renderPreview() {
-  const stage = $('previewStage');
-  const rawMd = $('editor').value;
-  stage.innerHTML = `<article class="phone-wechat">${markdownToWechatHtml(rawMd)}</article>`;
+  if (!state.previewOpen) return;
+  $('previewCard').innerHTML = mdToPreviewHtml($('editor').value);
 }
 
-function updateStats() {
-  const text = $('editor').value || '';
-  const nonWs = text.replace(/\s+/g, '').length;
-  const dbg = $('aiContextDebug');
-  if (dbg) {
-    dbg.textContent = JSON.stringify({
-      article: state.activeSlug,
-      title: state.activeTitle,
-      chars: nonWs,
-      platformPreview: state.platform,
-    }, null, 2);
-  }
-}
-
-function renderSidebar() {
-  const list = $('sidebarList');
-  const q = ($('articleSearch').value || '').trim().toLowerCase();
-  const filtered = state.articles.filter((a) =>
-    !q || a.title.toLowerCase().includes(q) || a.slug.toLowerCase().includes(q)
-  );
-  $('articleCount').textContent = String(filtered.length);
-  if (!filtered.length) {
-    list.innerHTML = '<div class="empty-card">没有找到文章</div>';
+function renderRadar() {
+  const plugin = state.plugins.find((p) => p.id === 'trendradar');
+  const url = plugin?.ui?.url || 'http://127.0.0.1:8080';
+  if (plugin?.online) {
+    $('radarContainer').innerHTML = `<iframe src="${esc(url)}" title="TrendRadar"></iframe>`;
     return;
   }
-  list.innerHTML = filtered.map((a) => {
-    const active = a.slug === state.activeSlug ? 'active' : '';
-    return `
-      <button class="list-item ${active}" data-slug="${escapeHtml(a.slug)}" type="button">
-        <span class="list-title">${escapeHtml(a.title)}</span>
-      </button>`;
-  }).join('');
-  list.querySelectorAll('[data-slug]').forEach((btn) => {
-    btn.addEventListener('click', () => openArticle(btn.dataset.slug));
+  $('radarContainer').innerHTML = `
+    <div class="empty-line">
+      <strong>TrendRadar 未启动</strong><br/>
+      直接复用开源项目 <code>sansan0/TrendRadar</code> 原生页面（端口 <code>8080</code>）。<br/>
+      运行 <code>trendradar/setup-windows.bat</code> 启动后点击「重新检测」。
+    </div>`;
+}
+
+function renderCalendar() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  $('calendarMonth').textContent = `${y} 年 ${m + 1} 月`;
+  const start = (new Date(y, m, 1).getDay() + 6) % 7;
+  const days = new Date(y, m + 1, 0).getDate();
+  const map = new Map();
+  for (const a of state.articles) {
+    const d = new Date(a.updatedAt);
+    if (d.getFullYear() === y && d.getMonth() === m) {
+      const k = d.getDate();
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(a);
+    }
+  }
+  const cells = [];
+  for (let i = 0; i < start; i++) cells.push('<div class="cal-cell"></div>');
+  for (let d = 1; d <= days; d++) {
+    const list = map.get(d) || [];
+    cells.push(`
+      <div class="cal-cell ${d === now.getDate() ? 'today' : ''}">
+        <span class="cal-day">${d}</span>
+        ${list.slice(0, 2).map((a) => `<button class="cal-link" data-open="${esc(a.slug)}" type="button">${esc(a.title)}</button>`).join('')}
+      </div>`);
+  }
+  $('calendarGrid').innerHTML = cells.join('');
+  $('calendarGrid').querySelectorAll('[data-open]').forEach((b) => {
+    b.addEventListener('click', () => { openArticle(b.dataset.open); switchView('write'); });
   });
+}
+
+function renderReview() {
+  const c7s = state.c7s;
+  if (!c7s?.online) {
+    $('reviewContent').innerHTML = `
+      <div class="empty-line">
+        <strong>c7s 本地镜像未运行</strong><br/>
+        启动 <code>127.0.0.1:8810</code> 后刷新即可查看公众号与 𝕏 真实数据。
+      </div>`;
+    return;
+  }
+  const totals = c7s.data?.totals || {};
+  const count = c7s.data?.articles?.length ?? 0;
+  $('reviewContent').innerHTML = `
+    <div class="kpi-strip">
+      <div class="kpi-cell"><span class="kpi-label">已收录</span><strong class="kpi-val">${count}</strong><span class="kpi-sub">c7s</span></div>
+      <div class="kpi-cell"><span class="kpi-label">累计阅读</span><strong class="kpi-val">${esc(String(totals.reads ?? '—'))}</strong><span class="kpi-sub">真实同步</span></div>
+      <div class="kpi-cell"><span class="kpi-label">粉丝数</span><strong class="kpi-val">${esc(String(totals.followers ?? '—'))}</strong><span class="kpi-sub">多平台</span></div>
+      <div class="kpi-cell"><span class="kpi-label">本地镜像</span><strong class="kpi-val" style="font-size:18px;padding-top:8px;">在线</strong><span class="kpi-sub">127.0.0.1:8810</span></div>
+    </div>`;
+}
+
+function renderPlugins() {
+  $('pluginsList').innerHTML = state.plugins.map((p) => {
+    const ok = p.status === 'online' || p.status === 'ready';
+    const warn = p.status === 'standby';
+    const label = ok ? (p.status === 'online' ? '在线' : '就绪') : (warn ? '待启动' : '离线');
+    return `
+      <div class="ledger-row plugin-row">
+        <div class="lg-title">${esc(p.name)}</div>
+        <div class="lg-sub">${esc(p.description || '')}</div>
+        <span class="lg-num">${esc(p.slot)} · ${esc(p.transport || '')}</span>
+        <span class="lg-state ${ok ? 'online' : (warn ? 'warn' : '')}"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${label}</span>
+      </div>`;
+  }).join('');
 }
 
 async function loadPlugins() {
   const resp = await fetch('/api/plugins');
   const data = await resp.json();
   state.plugins = data.plugins || [];
+  updateStatusBar();
+  if (state.view === 'overview') renderOverview();
+  if (state.view === 'radar') renderRadar();
+  if (state.view === 'plugins') renderPlugins();
 }
 
 async function loadArticles() {
   const resp = await fetch('/api/articles');
   const data = await resp.json();
   state.articles = data.articles || [];
-  renderSidebar();
+  renderSheetList();
+  if (state.view === 'overview') renderOverview();
   if (!state.activeSlug && state.articles.length) {
     await openArticle(state.articles[0].slug);
   }
 }
 
+async function loadC7s() {
+  const resp = await fetch('/api/c7s/summary');
+  state.c7s = await resp.json();
+  if (state.view === 'review') renderReview();
+}
+
 async function openArticle(slug) {
   const resp = await fetch(`/api/articles/${encodeURIComponent(slug)}`);
-  if (!resp.ok) {
-    showToast('无法读取该文章');
-    return;
-  }
+  if (!resp.ok) { showToast('无法读取文章'); return; }
   const data = await resp.json();
   state.activeSlug = data.article.slug;
   state.activeTitle = data.article.title || '';
+  state.activeManifest = data.article.manifest || null;
+  $('titleInput').value = state.activeTitle;
   $('editor').value = data.article.content || '';
-  state.dirty = false;
-  renderSidebar();
+  $('saveState').textContent = '已保存';
+  $('saveState').classList.remove('dirty');
+  syncEditorHighlight();
+  renderSheetList();
   renderPreview();
-  updateStats();
+  updateStatusBar();
 }
 
-async function saveActiveArticle() {
+async function saveArticle() {
   if (!state.activeSlug) return;
+  $('saveState').textContent = '保存中…';
   const resp = await fetch(`/api/articles/${encodeURIComponent(state.activeSlug)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      title: state.activeTitle,
-      content: $('editor').value,
-    }),
+    body: JSON.stringify({ title: $('titleInput').value, content: $('editor').value }),
   });
   if (resp.ok) {
-    state.dirty = false;
+    state.activeTitle = $('titleInput').value;
+    $('saveState').textContent = '已保存';
+    $('saveState').classList.remove('dirty');
     await loadArticles();
   } else {
-    showToast('保存失败');
+    $('saveState').textContent = '保存失败';
   }
 }
 
 function scheduleSave() {
-  state.dirty = true;
+  $('saveState').textContent = '未保存';
+  $('saveState').classList.add('dirty');
   clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(saveActiveArticle, 900);
+  state.saveTimer = setTimeout(saveArticle, 800);
 }
 
 async function createArticle() {
-  const title = prompt('新建文章标题：', '');
+  const title = prompt('新建稿件标题：', '');
   if (!title || !title.trim()) return;
   const resp = await fetch('/api/articles', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title: title.trim() }),
   });
-  if (!resp.ok) {
-    showToast('新建失败');
-    return;
-  }
+  if (!resp.ok) { showToast('新建失败'); return; }
   const data = await resp.json();
   await loadArticles();
   await openArticle(data.article.slug);
-  showToast('已创建新文章');
+  switchView('write');
+  showToast('已新建稿件');
 }
 
-function openModal(title, html) {
-  $('modalTitle').textContent = title;
-  $('modalBody').innerHTML = html;
-  $('modalBackdrop').hidden = false;
+function togglePreview(force) {
+  state.previewOpen = typeof force === 'boolean' ? force : !state.previewOpen;
+  $('previewPane').hidden = !state.previewOpen;
+  $('editorSplit').classList.toggle('with-preview', state.previewOpen);
+  $('btnTogglePreview').classList.toggle('on', state.previewOpen);
+  renderPreview();
+  syncEditorHighlight();
 }
 
-function closeModal() {
-  $('modalBackdrop').hidden = true;
+function toggleAi(force) {
+  const next = typeof force === 'boolean' ? force : !$('aiDrawer').classList.contains('open');
+  $('aiDrawer').classList.toggle('open', next);
+  $('aiDrawer').setAttribute('aria-hidden', String(!next));
+  if (next) { updateStatusBar(); $('aiInput').focus(); }
 }
 
-function showPluginsModal() {
-  const rows = state.plugins.map((p) => {
-    const cls = p.status === 'online' || p.status === 'ready' ? 'online' : (p.status === 'standby' ? 'standby' : '');
-    return `
-      <div class="plugin-row">
-        <div>
-          <div class="plugin-row-title">${escapeHtml(p.name)} <span class="slot-tag">${escapeHtml(p.slot)}</span></div>
-          <div class="plugin-row-desc">${escapeHtml(p.description || '')}</div>
-        </div>
-        <span class="status-pill ${cls}">${escapeHtml(p.status)}</span>
-      </div>`;
-  }).join('');
-  openModal('插件与 MCP 插槽', rows || '<div class="empty-card">暂无插件</div>');
-}
-
-function showHarnessModal() {
-  openModal(
-    '终端 / Harness 日志',
-    `<pre class="code-block">${escapeHtml(state.harnessLogs.join('\n') || '暂无日志')}</pre>`
-  );
-}
-
-function showHelpModal() {
-  openModal(
-    '帮助',
-    `<div style="font-size:13px;line-height:1.9;color:#3f3f46;">
-      <div><code>Ctrl + S</code>　保存当前文章</div>
-      <div><code>Ctrl + J</code>　打开 / 收起 AI 对话</div>
-    </div>`
-  );
-}
-
-function toggleAiDrawer(force) {
-  const drawer = $('aiDrawer');
-  const next = typeof force === 'boolean' ? force : !drawer.classList.contains('open');
-  drawer.classList.toggle('open', next);
-  drawer.setAttribute('aria-hidden', String(!next));
-  if (next) $('aiInput').focus();
-}
-
-function appendAiMsg(role, text, toolSummary = null, toolPayload = null) {
-  const wrap = document.createElement('div');
-  wrap.className = `ai-msg ai-msg-${role}`;
-  wrap.innerHTML = `<div class="ai-msg-body">${escapeHtml(text)}</div>`;
-  if (toolSummary && toolPayload) {
-    const det = document.createElement('details');
-    det.className = 'tool-call';
-    det.innerHTML = `<summary>${escapeHtml(toolSummary)}</summary><pre>${escapeHtml(toolPayload)}</pre>`;
-    wrap.appendChild(det);
+/* Zed Command Palette */
+function buildCommands() {
+  const cmds = [
+    { label: '切换到：总览', grp: '视图', key: '1', run: () => switchView('overview') },
+    { label: '切换到：写作', grp: '视图', key: '2', run: () => switchView('write') },
+    { label: '切换到：热点 (TrendRadar)', grp: '视图', key: '3', run: () => switchView('radar') },
+    { label: '切换到：日历', grp: '视图', key: '4', run: () => switchView('calendar') },
+    { label: '切换到：复盘 (c7s)', grp: '视图', key: '5', run: () => switchView('review') },
+    { label: '切换到：插件', grp: '视图', key: '6', run: () => switchView('plugins') },
+    { label: '新建稿件', grp: '操作', key: '', run: createArticle },
+    { label: '保存当前稿件', grp: '操作', key: 'Ctrl S', run: saveArticle },
+    { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
+    { label: '收起 / 展开稿件列表', grp: '操作', key: 'Ctrl B', run: () => $('view-write').classList.toggle('collapsed') },
+    { label: '打开 / 收起 AI 对话', grp: '操作', key: 'Ctrl J', run: () => toggleAi() },
+    { label: '复制 Markdown', grp: '操作', key: '', run: () => $('btnCopyMd').click() },
+  ];
+  for (const a of state.articles) {
+    cmds.push({ label: a.title, grp: '稿件', key: '', run: () => { openArticle(a.slug); switchView('write'); } });
   }
-  $('aiMessages').appendChild(wrap);
-  $('aiMessages').scrollTop = $('aiMessages').scrollHeight;
+  return cmds;
 }
+
+function renderPalette() {
+  const q = ($('paletteInput').value || '').trim().toLowerCase();
+  const all = buildCommands();
+  state.paletteItems = q ? all.filter((x) => x.label.toLowerCase().includes(q) || x.grp.includes(q)) : all.slice(0, 14);
+  state.paletteIdx = Math.min(state.paletteIdx, Math.max(0, state.paletteItems.length - 1));
+  $('paletteList').innerHTML = state.paletteItems.map((it, i) => `
+    <button class="pal-item ${i === state.paletteIdx ? 'selected' : ''}" data-idx="${i}" type="button">
+      <span>${esc(it.label)}</span>
+      <span class="pal-grp">${esc(it.grp)}</span>
+      ${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}
+    </button>`).join('') || '<div class="empty-line" style="padding:20px;">无匹配项</div>';
+  $('paletteList').querySelectorAll('[data-idx]').forEach((el) => {
+    el.addEventListener('click', () => runPalette(Number(el.dataset.idx)));
+  });
+}
+
+function runPalette(idx) {
+  const it = state.paletteItems[idx];
+  if (!it) return;
+  closePalette();
+  it.run();
+}
+
+function openPalette() {
+  $('paletteMask').hidden = false;
+  $('paletteInput').value = '';
+  state.paletteIdx = 0;
+  renderPalette();
+  $('paletteInput').focus();
+}
+
+function closePalette() { $('paletteMask').hidden = true; }
 
 function bindEvents() {
-  $('articleSearch').addEventListener('input', renderSidebar);
-  $('editor').addEventListener('input', () => {
-    renderPreview();
-    updateStats();
-    scheduleSave();
+  document.querySelectorAll('.rail-btn[data-view]').forEach((b) => {
+    b.addEventListener('click', () => switchView(b.dataset.view));
   });
+  document.querySelectorAll('.mini-filter').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.mini-filter').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      state.filter = b.dataset.filter;
+      renderSheetList();
+    });
+  });
+
+  $('cmdBtn').addEventListener('click', openPalette);
+  $('sbCmd').addEventListener('click', openPalette);
+  $('aiBtn').addEventListener('click', () => toggleAi());
+  $('btnCloseAi').addEventListener('click', () => toggleAi(false));
 
   $('btnNewArticle').addEventListener('click', createArticle);
-  $('btnNewTop').addEventListener('click', createArticle);
-  $('btnToggleLeft').addEventListener('click', () => $('workspace').classList.toggle('left-collapsed'));
-  $('btnFormat')?.addEventListener('click', () => showToast('格式菜单（待接 Doocs 格式动作）'));
-  $('btnInsert')?.addEventListener('click', () => showToast('插入菜单（待接图片 / 分割线）'));
-  $('btnHelp').addEventListener('click', showHelpModal);
-  $('btnCloseModal').addEventListener('click', closeModal);
-  $('modalBackdrop').addEventListener('click', (e) => {
-    if (e.target === $('modalBackdrop')) closeModal();
+  $('btnOverviewNew').addEventListener('click', createArticle);
+  $('btnGoWrite').addEventListener('click', () => switchView('write'));
+  $('articleSearch').addEventListener('input', renderSheetList);
+  $('btnToggleSheets').addEventListener('click', () => $('view-write').classList.toggle('collapsed'));
+  $('btnTogglePreview').addEventListener('click', () => togglePreview());
+  $('btnReloadRadar').addEventListener('click', loadPlugins);
+  $('btnRefreshReview').addEventListener('click', loadC7s);
+  $('btnRefreshPlugins').addEventListener('click', loadPlugins);
+
+  $('mdScroll').addEventListener('click', (e) => {
+    if (e.target === $('mdScroll')) $('editor').focus();
   });
+  $('titleInput').addEventListener('input', () => { updateStatusBar(); scheduleSave(); });
+  $('editor').addEventListener('input', () => { syncEditorHighlight(); renderPreview(); updateStatusBar(); scheduleSave(); });
 
-  const cycleTheme = () => {
-    state.themeIdx = (state.themeIdx + 1) % THEMES.length;
-    const t = THEMES[state.themeIdx];
-    document.body.dataset.theme = t.id;
-    showToast(`预览样式：${t.label}`);
-  };
-  $('btnThemeCycle').addEventListener('click', cycleTheme);
-  $('btnStyleMenu').addEventListener('click', cycleTheme);
-
-  $('btnCopy').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('editor').value);
-      showToast('已复制 Markdown');
-    } catch {
-      showToast('复制失败，请手动复制');
-    }
+  $('btnCopyMd').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('editor').value); showToast('已复制 Markdown'); }
+    catch { showToast('复制失败'); }
   });
-
-  $('btnPublish').addEventListener('click', () => {
+  $('btnOpenDoocs').addEventListener('click', () => {
     const doocs = state.plugins.find((p) => p.id === 'doocs-md');
-    if (doocs?.online && doocs.ui?.url) {
-      window.open(doocs.ui.url, '_blank', 'noopener');
-      showToast('已打开 Doocs 发布台');
-    } else {
-      showToast('Doocs (8800) 未在线，请先启动 Doocs 服务');
-    }
-  });
-
-  $('aiFab').addEventListener('click', () => toggleAiDrawer());
-  $('btnCloseAi').addEventListener('click', () => {
-    $('workspace').classList.remove('ai-pinned');
-    state.aiPinned = false;
-    toggleAiDrawer(false);
-  });
-  $('btnPinAi').addEventListener('click', () => {
-    state.aiPinned = !state.aiPinned;
-    $('workspace').classList.toggle('ai-pinned', state.aiPinned);
-    $('aiDrawer').classList.toggle('open', true);
-    $('aiDrawer').setAttribute('aria-hidden', 'false');
-    showToast(state.aiPinned ? '已固定 AI 侧栏' : '已切换为悬浮抽屉');
-  });
-
-  document.querySelectorAll('.chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      $('aiInput').value = chip.dataset.prompt;
-      $('aiInput').focus();
-    });
+    if (doocs?.online && doocs.ui?.url) window.open(doocs.ui.url, '_blank', 'noopener');
+    else showToast('Doocs (8800) 未启动');
   });
 
   $('aiForm').addEventListener('submit', (e) => {
@@ -428,26 +595,45 @@ function bindEvents() {
     const prompt = $('aiInput').value.trim();
     if (!prompt) return;
     $('aiInput').value = '';
-    appendAiMsg('user', prompt);
-    appendAiMsg(
-      'assistant',
-      'v0.1 原型已就绪：已捕获当前文章与插件上下文。下一步（v0.2）将直连你本机的 Gemini / Antigravity CLI Agent 与 MCP 工具流。',
-      '✓ 已组装文章上下文（点击查看）',
-      JSON.stringify({ article: state.activeSlug, prompt, platform: state.platform }, null, 2)
-    );
+    const u = document.createElement('div');
+    u.className = 'ai-msg user';
+    u.textContent = prompt;
+    $('aiMessages').appendChild(u);
+    const a = document.createElement('div');
+    a.className = 'ai-msg';
+    a.textContent = '已捕获上下文；下一步接入本机 Gemini CLI 流式输出。';
+    $('aiMessages').appendChild(a);
+    $('aiMessages').scrollTop = $('aiMessages').scrollHeight;
+  });
+
+  $('paletteMask').addEventListener('click', (e) => { if (e.target === $('paletteMask')) closePalette(); });
+  $('paletteInput').addEventListener('input', () => { state.paletteIdx = 0; renderPalette(); });
+  $('paletteInput').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); state.paletteIdx = Math.min(state.paletteItems.length - 1, state.paletteIdx + 1); renderPalette(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); state.paletteIdx = Math.max(0, state.paletteIdx - 1); renderPalette(); }
+    else if (e.key === 'Enter') { e.preventDefault(); runPalette(state.paletteIdx); }
+    else if (e.key === 'Escape') closePalette();
   });
 
   window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      saveActiveArticle();
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+    if (mod && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAi(); return; }
+    if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveArticle(); return; }
+    if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); switchView('write'); togglePreview(); return; }
+    if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); $('view-write').classList.toggle('collapsed'); return; }
+    if (e.key === 'Escape') {
+      if (!$('paletteMask').hidden) closePalette();
+      else if ($('aiDrawer').classList.contains('open')) toggleAi(false);
+      return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
-      e.preventDefault();
-      toggleAiDrawer();
+    const tag = document.activeElement?.tagName;
+    if (!mod && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      const idx = Number(e.key) - 1;
+      if (idx >= 0 && idx < VIEWS.length) switchView(VIEWS[idx]);
     }
   });
 }
 
 bindEvents();
-Promise.all([loadPlugins(), loadArticles()]);
+Promise.all([loadPlugins(), loadArticles(), loadC7s()]);

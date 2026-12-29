@@ -3,110 +3,263 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CDE — Creator Development Environment</title>
+  <title>CDE</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
-<body data-theme="editorial">
-  <header class="topbar">
-    <div class="topbar-left">
-      <nav class="menu">
-        <button class="menu-btn" id="btnNewTop" type="button">文件</button>
-        <button class="menu-btn" id="btnToggleLeft" type="button">编辑</button>
-        <button class="menu-btn" id="btnFormat" type="button">格式</button>
-        <button class="menu-btn" id="btnInsert" type="button">插入</button>
-        <button class="menu-btn" id="btnStyleMenu" type="button">样式</button>
-        <button class="menu-btn" id="btnHelp" type="button">帮助</button>
+<body>
+  <div class="shell" id="shell">
+    <!-- Pane 1: Zed / VS Code 52px Icon Rail -->
+    <aside class="rail" id="rail" aria-label="主导航">
+      <div class="rail-logo" title="CDE">C</div>
+
+      <nav class="rail-group">
+        <button class="rail-btn" data-view="overview" type="button" title="总览 (1)" aria-label="总览">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </button>
+        <button class="rail-btn active" data-view="write" type="button" title="写作 (2)" aria-label="写作">
+          <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        </button>
+        <button class="rail-btn" data-view="radar" type="button" title="热点 (3)" aria-label="热点">
+          <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 6a6 6 0 1 0 6 6"/><path d="M12 12l7-7"/><circle cx="12" cy="12" r="2"/></svg>
+        </button>
+        <button class="rail-btn" data-view="calendar" type="button" title="日历 (4)" aria-label="日历">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+        </button>
+        <button class="rail-btn" data-view="review" type="button" title="复盘 (5)" aria-label="复盘">
+          <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 4 3 5-6"/></svg>
+        </button>
+        <button class="rail-btn" data-view="plugins" type="button" title="插件 (6)" aria-label="插件">
+          <svg viewBox="0 0 24 24"><path d="M12 2v5M7 7h10v3a5 5 0 0 1-10 0Z"/><path d="M12 15v7"/></svg>
+        </button>
       </nav>
-    </div>
 
-    <div class="topbar-right">
-      <button class="action-btn" id="btnCopy" type="button">复制</button>
-      <button class="action-btn" id="btnPublish" type="button">发布</button>
-      <button class="action-btn" id="btnThemeCycle" type="button">样式</button>
-    </div>
-  </header>
-
-  <main class="workspace" id="workspace">
-    <!-- Left Sidebar: clean Doocs article list -->
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-toolbar" id="articlesToolbar">
-        <span class="count-pill" id="articleCount">0</span>
-        <input class="search-input" id="articleSearch" type="search" placeholder="搜索文章…" />
-        <button class="icon-btn" id="btnNewArticle" type="button" title="新建文章">+</button>
+      <div class="rail-bottom">
+        <button class="rail-btn" id="cmdBtn" type="button" title="命令面板 (Ctrl+K)" aria-label="命令面板">
+          <svg viewBox="0 0 24 24"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3Z"/></svg>
+        </button>
+        <button class="rail-btn rail-ai" id="aiBtn" type="button" title="AI 助手 (Ctrl+J)" aria-label="AI 助手">
+          <svg viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+        </button>
       </div>
-
-      <div class="sidebar-list" id="sidebarList"></div>
     </aside>
 
-    <!-- Center Markdown Editor -->
-    <section class="editor-pane">
-      <textarea
-        class="editor-textarea"
-        id="editor"
-        spellcheck="false"
-        placeholder="在这里开始写作，或点击右侧 ✦ 唤出 AI 对话…"
-      ></textarea>
-
-      <!-- Floating AI Handle (Doocs-inspired) -->
-      <button class="ai-fab" id="aiFab" type="button" title="AI 对话 (Ctrl+J)">
-        <span>✦</span>
-      </button>
-    </section>
-
-    <!-- Right Preview -->
-    <section class="preview-pane">
-      <div class="preview-scroll" id="previewScroll">
-        <div class="preview-stage" id="previewStage"></div>
-      </div>
-    </section>
-
-    <!-- Collapsible / Dockable AI Drawer -->
-    <aside class="ai-drawer" id="aiDrawer" aria-hidden="true">
-      <div class="ai-drawer-head">
-        <div class="ai-title">
-          <span class="ai-spark">✦</span>
-          <strong>Gemini / Antigravity</strong>
-          <span class="ai-badge">MCP</span>
-        </div>
-        <div class="ai-head-actions">
-          <button class="icon-btn" id="btnPinAi" type="button" title="固定 / 取消固定侧栏">📌</button>
-          <button class="icon-btn" id="btnCloseAi" type="button" title="收起">×</button>
-        </div>
-      </div>
-
-      <div class="ai-messages" id="aiMessages">
-        <div class="ai-msg ai-msg-assistant">
-          <div class="ai-msg-body">
-            我已绑定当前文章上下文。你可以让我拉取 <strong>TrendRadar 热点</strong>、参考 <strong>风格卡</strong> 写稿，或调用 <strong>c7s</strong> 查看历史数据。
+    <!-- Main Content Region -->
+    <div class="stage">
+      <!-- WRITE VIEW (Default landing = real workspace, Ulysses + Zed + Bear) -->
+      <section class="view write-view active" id="view-write">
+        <aside class="list-pane" id="listPane">
+          <div class="list-top">
+            <div class="search-field">
+              <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="articleSearch" type="search" placeholder="搜索稿件…" />
+            </div>
+            <button class="tb-icon" id="btnNewArticle" type="button" title="新建稿件" aria-label="新建稿件">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
           </div>
-          <details class="tool-call">
-            <summary>✓ 插件总线已就绪（默认折叠工具详情）</summary>
-            <pre id="aiContextDebug">等待载入文章…</pre>
-          </details>
+          <div class="list-meta-bar">
+            <span id="listCount">0 篇稿件</span>
+            <button class="mini-filter active" data-filter="all" type="button">全部</button>
+            <button class="mini-filter" data-filter="ready" type="button">待发</button>
+            <button class="mini-filter" data-filter="drafting" type="button">草稿</button>
+          </div>
+          <div class="sheet-list" id="sheetList"></div>
+        </aside>
+
+        <main class="editor-main">
+          <header class="editor-bar">
+            <div class="eb-left">
+              <button class="tb-icon" id="btnToggleSheets" type="button" title="收起/展开列表 (Ctrl+B)" aria-label="收起列表">
+                <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+              </button>
+              <input class="eb-title" id="titleInput" type="text" placeholder="未命名稿件" />
+              <span class="save-dot" id="saveState" title="保存状态">已保存</span>
+            </div>
+            <div class="eb-right">
+              <button class="tb-btn" id="btnTogglePreview" type="button" title="手机预览 (Ctrl+P)">
+                <svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
+                <span>预览</span>
+              </button>
+              <button class="tb-btn" id="btnCopyMd" type="button" title="复制 Markdown">
+                <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span>复制</span>
+              </button>
+              <button class="tb-btn primary" id="btnOpenDoocs" type="button">
+                <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                <span>发布</span>
+              </button>
+            </div>
+          </header>
+
+          <div class="editor-split" id="editorSplit">
+            <div class="md-scroll" id="mdScroll">
+              <div class="md-inner">
+                <pre class="md-highlight" id="mdHighlight" aria-hidden="true"></pre>
+                <textarea
+                  class="md-input"
+                  id="editor"
+                  spellcheck="false"
+                  placeholder="在这里开始写作…  Ctrl+K 命令面板 · Ctrl+J AI 对话"
+                ></textarea>
+              </div>
+            </div>
+
+            <aside class="preview-pane" id="previewPane" hidden>
+              <div class="phone-frame" id="previewCard"></div>
+            </aside>
+          </div>
+        </main>
+      </section>
+
+      <!-- OVERVIEW VIEW (High Data-Ink Swiss Grid, zero card soup) -->
+      <section class="view overview-view" id="view-overview">
+        <header class="page-head">
+          <h1>总览</h1>
+          <div class="ph-actions">
+            <button class="tb-btn" id="btnGoWrite" type="button">回到写作</button>
+            <button class="tb-btn primary" id="btnOverviewNew" type="button">新建稿件</button>
+          </div>
+        </header>
+
+        <div class="kpi-strip">
+          <div class="kpi-cell">
+            <span class="kpi-label">本地稿件</span>
+            <strong class="kpi-val" id="kpiCount">0</strong>
+            <span class="kpi-sub" id="kpiStatusSub">—</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-label">累计字数</span>
+            <strong class="kpi-val" id="kpiWords">0</strong>
+            <span class="kpi-sub" id="kpiAvgWords">—</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-label">配图资产</span>
+            <strong class="kpi-val" id="kpiImages">0</strong>
+            <span class="kpi-sub">已归档图片</span>
+          </div>
+          <div class="kpi-cell">
+            <span class="kpi-label">已连服务</span>
+            <strong class="kpi-val" id="kpiOnline">0/5</strong>
+            <span class="kpi-sub">插件与 MCP</span>
+          </div>
         </div>
-      </div>
 
-      <div class="ai-quick">
-        <button class="chip" data-prompt="帮我结合当前文章结构，提出 3 个更有反差感的 16 字以内标题。" type="button">优化标题</button>
-        <button class="chip" data-prompt="按公众号和小红书两个平台，分别拆出适合的开头钩子。" type="button">多平台钩子</button>
-        <button class="chip" data-prompt="检查 c7s 最近表现，给我下一篇选题方向。" type="button">c7s 复盘</button>
-      </div>
+        <div class="ov-split">
+          <div class="ov-main">
+            <div class="band-head">
+              <h2>近 14 天更新频率</h2>
+              <span class="muted">按本地稿件修改时间统计</span>
+            </div>
+            <div class="chart-box" id="activityChart"></div>
 
-      <form class="ai-composer" id="aiForm">
-        <textarea id="aiInput" rows="2" placeholder="和 AI 聊选题、规则、改稿…（v0.2 将直连本机 CLI Agent 流）"></textarea>
-        <button class="action-btn action-primary" type="submit">发送</button>
-      </form>
-    </aside>
-  </main>
+            <div class="band-head" style="margin-top:26px;">
+              <h2>稿件清单</h2>
+              <span class="muted" id="ledgerCount">—</span>
+            </div>
+            <div class="ledger" id="ledgerTable"></div>
+          </div>
 
-  <!-- Modal: Plugins / Style / Help / Harness -->
-  <div class="modal-backdrop" id="modalBackdrop" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true">
-      <div class="modal-head">
-        <h3 id="modalTitle">插件中心</h3>
-        <button class="icon-btn" id="btnCloseModal" type="button">×</button>
+          <aside class="ov-side">
+            <div class="band-head"><h2>插件与服务</h2></div>
+            <div class="svc-list" id="svcList"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- RADAR VIEW (Native TrendRadar container) -->
+      <section class="view embed-view" id="view-radar">
+        <header class="page-head">
+          <h1>热点</h1>
+          <div class="ph-actions">
+            <a class="tb-btn" href="http://127.0.0.1:8080" target="_blank" rel="noopener noreferrer">新窗口打开</a>
+            <button class="tb-btn" id="btnReloadRadar" type="button">重新检测</button>
+          </div>
+        </header>
+        <div class="embed-box" id="radarContainer"></div>
+      </section>
+
+      <!-- CALENDAR VIEW -->
+      <section class="view cal-view" id="view-calendar">
+        <header class="page-head">
+          <h1>日历</h1>
+          <span class="muted" id="calendarMonth">—</span>
+        </header>
+        <div class="cal-head">
+          <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+        </div>
+        <div class="cal-grid" id="calendarGrid"></div>
+      </section>
+
+      <!-- REVIEW VIEW (c7s live data) -->
+      <section class="view review-view" id="view-review">
+        <header class="page-head">
+          <h1>复盘</h1>
+          <div class="ph-actions">
+            <a class="tb-btn" href="http://127.0.0.1:8810" target="_blank" rel="noopener noreferrer">打开 c7s</a>
+            <button class="tb-btn" id="btnRefreshReview" type="button">刷新</button>
+          </div>
+        </header>
+        <div id="reviewContent"></div>
+      </section>
+
+      <!-- PLUGINS VIEW -->
+      <section class="view plugins-view" id="view-plugins">
+        <header class="page-head">
+          <h1>插件</h1>
+          <button class="tb-btn" id="btnRefreshPlugins" type="button">重新检测</button>
+        </header>
+        <div class="ledger" id="pluginsList"></div>
+      </section>
+    </div>
+
+    <!-- Bottom IDE Status Bar (26px) -->
+    <footer class="statusbar">
+      <div class="sb-left" id="sbPlugins"></div>
+      <div class="sb-right">
+        <span id="sbWords">0 字</span>
+        <span class="sb-sep">·</span>
+        <span id="sbReadTime">0 分钟</span>
+        <span class="sb-sep">·</span>
+        <span id="sbImages">0 图</span>
+        <span class="sb-sep">·</span>
+        <button class="sb-link" id="sbCmd" type="button">Ctrl+K 命令</button>
       </div>
-      <div class="modal-body" id="modalBody"></div>
+    </footer>
+  </div>
+
+  <!-- Collapsible AI Drawer (Ctrl+J) -->
+  <aside class="ai-drawer" id="aiDrawer" aria-hidden="true">
+    <div class="ai-head">
+      <span><strong>Gemini / Antigravity</strong> <small class="ai-tag">MCP</small></span>
+      <button class="tb-icon" id="btnCloseAi" type="button" title="关闭 (Esc)">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="ai-messages" id="aiMessages">
+      <div class="ai-msg">
+        已绑定当前稿件上下文。后续直连本机 Gemini CLI 流式输出与 MCP 工具调用。
+        <details class="ai-ctx">
+          <summary>查看挂载上下文</summary>
+          <pre id="aiCtxPre">—</pre>
+        </details>
+      </div>
+    </div>
+    <form class="ai-form" id="aiForm">
+      <textarea id="aiInput" rows="2" placeholder="输入选题、规则或改稿要求…"></textarea>
+      <button class="tb-btn primary" type="submit">发送</button>
+    </form>
+  </aside>
+
+  <!-- Zed Command Palette (Ctrl+K) -->
+  <div class="palette-mask" id="paletteMask" hidden>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+      <input class="palette-input" id="paletteInput" type="text" placeholder="搜索命令或稿件…" autocomplete="off" />
+      <div class="palette-list" id="paletteList"></div>
+      <div class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>Enter</kbd> 执行</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+      </div>
     </div>
   </div>
 
