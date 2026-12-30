@@ -15,7 +15,7 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'agy',
     name: 'Antigravity',
     cmd: 'agy',
-    args: ['-p', '--output-format', 'text'],
+    args: ['-p', '--output-format', 'text', '--mode', 'accept-edits'],
     modelFlag: '--model',
     listModelsArgs: ['models'],
     loginHint: 'agy',
@@ -26,7 +26,7 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'claude',
     name: 'Claude Code',
     cmd: 'claude',
-    args: ['-p', '--output-format', 'text'],
+    args: ['-p', '--output-format', 'text', '--permission-mode', 'acceptEdits'],
     modelFlag: '--model',
     effortFlag: '--effort',
     loginHint: 'claude',
@@ -41,7 +41,7 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'codex',
     name: 'Codex CLI',
     cmd: 'codex',
-    args: ['exec', '-'],
+    args: ['exec', '--full-auto', '-'],
     modelFlag: '-m',
     loginHint: 'codex login',
     installHint: 'npm i -g @openai/codex',
@@ -51,7 +51,7 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'gemini',
     name: 'Gemini CLI',
     cmd: 'gemini',
-    args: ['-p', ''],
+    args: ['-y', '-p', ''],
     modelFlag: '-m',
     loginHint: 'gemini',
     installHint: 'npm i -g @google/gemini-cli',
@@ -540,6 +540,8 @@ export function buildCreatorPrompt({
   prompt,
   articleTitle = '',
   articleContent = '',
+  articlePath = '',
+  articleDir = '',
   stylePreview = '',
   history = [],
 }) {
@@ -549,15 +551,18 @@ export function buildCreatorPrompt({
   const style = String(stylePreview || '').trim().slice(0, 2000);
 
   const sections = [
-    '你是 CDE（创作者开发环境）里的写作协作编辑。请基于以下当前稿件上下文直接回应创作者的要求。',
-    '要求：保持创作者原有语气，不编造事实，直接给出可复制或可替换进正文的中文内容，不要寒暄废话。',
+    '你是 CDE（创作者开发环境）里的原生写作 Agent。你可以自由使用本机原生能力（包括直接读写当前稿件文件、联网搜索资料、生成并保存配图等）。',
+    '规则：1）保持创作者原有语气，不编造事实，直接高效执行，不要寒暄废话；2）如果创作者要求修改、润色、扩写、重写或插入配图，请直接编辑下方指定的本地稿件文件（务必保留文件顶部的 YAML Frontmatter `---` 元信息块），并在回复中简述改动；3）若生成图片，请保存到稿件所在目录并用相对路径 `./文件名.png` 插入正文；4）如果只是讨论、提问或起标题，直接回复文字即可，不要改动文件。',
   ];
 
+  if (articlePath) {
+    sections.push(`【当前稿件本地路径】\n文件：${articlePath}${articleDir ? `\n目录：${articleDir}` : ''}`);
+  }
   if (style) {
     sections.push(`【专栏风格规范】\n${style}`);
   }
   if (title || body) {
-    sections.push(`【当前稿件】\n标题：${title || '未命名稿件'}\n\n${body}`);
+    sections.push(`【当前稿件快照】\n标题：${title || '未命名稿件'}\n\n${body}`);
   }
   if (Array.isArray(history) && history.length) {
     const recent = history

@@ -2106,9 +2106,13 @@ body.resizing * {
   justify-content: center;
   flex-shrink: 0;
 }
-.apt-brand svg {
+.apt-brand svg,
+.apt-brand img {
   width: 15px;
   height: 15px;
+  object-fit: contain;
+  border-radius: 3px;
+  display: block;
 }
 .apt-name {
   overflow: hidden;
@@ -2193,7 +2197,20 @@ body.resizing * {
 .ap-rail-btn:hover { background: rgba(0, 0, 0, 0.05); color: var(--t1); }
 .ap-rail-btn.active { background: var(--surface); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
 .ap-rail-btn.offline { opacity: 0.35; filter: grayscale(1); }
-.ap-rail-btn svg { width: 17px; height: 17px; display: block; }
+.ap-rail-btn svg,
+.ap-rail-btn img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
+  display: block;
+}
+.ai-edit-badge {
+  font-size: 11px;
+  color: var(--green);
+  font-weight: 500;
+  margin-right: 4px;
+}
 .ap-loading-note {
   padding: 6px 9px;
   font-size: 11px;
