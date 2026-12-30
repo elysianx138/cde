@@ -8,6 +8,12 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  MAX_BROWSER_TABS,
+  buildLaunchpadEntries,
+  normalizeBrowserInput,
+  sanitizeBrowserBounds,
+} from '../desktop/browser-core.mjs';
+import {
   buildErrorRecoveryDataUrl,
   buildErrorRecoveryHtml,
   buildSplashDataUrl,
@@ -199,6 +205,8 @@ test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'vendor', 'cm6-editor.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'editor-bundle', 'src', 'index.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'browser-core.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'browser.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher-core.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'splash.mjs')]);
@@ -1170,7 +1178,7 @@ test('desktop/publisher-core.mjs validates all 9 domestic protocols and generate
   // Packaging guard: desktop/package.json must ship preload + publisher + splash + updater modules
   // and keep portable unpackDirName=false so double-clicks never delete a running instance's temp dir.
   const deskPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'));
-  for (const required of ['main.mjs', 'preload.cjs', 'publisher.mjs', 'publisher-core.mjs', 'splash.mjs', 'updater.mjs', 'updater-core.mjs']) {
+  for (const required of ['main.mjs', 'preload.cjs', 'browser.mjs', 'browser-core.mjs', 'publisher.mjs', 'publisher-core.mjs', 'splash.mjs', 'updater.mjs', 'updater-core.mjs']) {
     assert.ok(deskPkg.build.files.includes(required), `desktop/package.json build.files missing ${required}`);
   }
   assert.equal(deskPkg.build.portable.unpackDirName, false, 'portable unpackDirName must be false to prevent self-deletion on second launch');
@@ -1399,6 +1407,36 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
   }
+});
+
+test('desktop/browser-core.mjs normalizes URLs safely, blocks loopback/schemes, clamps bounds, and builds 9-platform launchpad', () => {
+  assert.equal(MAX_BROWSER_TABS, 8);
+  assert.equal(normalizeBrowserInput(''), '');
+  assert.equal(normalizeBrowserInput('https://mp.weixin.qq.com/'), 'https://mp.weixin.qq.com/');
+  assert.equal(normalizeBrowserInput('zhuanlan.zhihu.com/write'), 'https://zhuanlan.zhihu.com/write');
+  assert.equal(normalizeBrowserInput('example.com:8080/docs'), 'https://example.com:8080/docs');
+  assert.match(normalizeBrowserInput('曾国藩 写作'), /^https:\/\/www\.bing\.com\/search\?q=/);
+
+  // Security guards: loopback (IPv4/IPv6/FQDN/mapped) & dangerous schemes must return null
+  assert.equal(normalizeBrowserInput('http://127.0.0.1:8820/api/articles'), null);
+  assert.equal(normalizeBrowserInput('127.0.0.1:8820/api/articles'), null);
+  assert.equal(normalizeBrowserInput('http://localhost:8080/'), null);
+  assert.equal(normalizeBrowserInput('http://localhost.:8820/'), null);
+  assert.equal(normalizeBrowserInput('http://[::1]:8820/'), null);
+  assert.equal(normalizeBrowserInput('http://[::]:8820/'), null);
+  assert.equal(normalizeBrowserInput('http://[::ffff:127.0.0.1]:8820/'), null);
+  assert.equal(normalizeBrowserInput('http://[::ffff:0.0.0.0]:8820/'), null);
+  assert.equal(normalizeBrowserInput('javascript:alert(1)'), null);
+  assert.equal(normalizeBrowserInput('file:///C:/Windows/win.ini'), null);
+  assert.equal(normalizeBrowserInput('data:text/html,<h1>hi</h1>'), null);
+
+  assert.deepEqual(sanitizeBrowserBounds({ x: 52.4, y: 72.6, width: 900.2, height: 600.8 }), { x: 52, y: 73, width: 900, height: 601 });
+  assert.equal(sanitizeBrowserBounds({ x: 0, y: 0, width: 10, height: 10 }), null);
+  assert.equal(sanitizeBrowserBounds({ x: -1, y: 0, width: 500, height: 500 }), null);
+
+  const launchpad = buildLaunchpadEntries(path.join(ROOT, 'protocols'));
+  assert.equal(launchpad.length, 9, 'expected all 9 domestic platforms on browser launchpad');
+  assert.ok(launchpad.some((p) => p.id === 'wechat' && p.publishUrl.startsWith('https://')));
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {

@@ -28,4 +28,14 @@ contextBridge.exposeInMainWorld('cdeDesktop', Object.freeze({
   cancelUpdateDownload: () => ipcRenderer.invoke('cde:update:cancel'),
   onUpdateState: (listener) => subscribe('cde:update:state', listener),
   onOpenUpdateModal: (listener) => subscribe('cde:update:open-modal', listener),
+
+  // Lightweight embedded browser (WebContentsView sharing persist:cde-platforms)
+  browserGetState: () => ipcRenderer.invoke('cde:browser:state'),
+  browserNewTab: (url) => ipcRenderer.invoke('cde:browser:new-tab', url),
+  browserActivateTab: (tabId) => ipcRenderer.invoke('cde:browser:activate-tab', tabId),
+  browserCloseTab: (tabId) => ipcRenderer.invoke('cde:browser:close-tab', tabId),
+  browserNavigate: (input) => ipcRenderer.invoke('cde:browser:navigate', input),
+  browserNavAction: (action) => ipcRenderer.invoke('cde:browser:nav-action', action),
+  browserSetBounds: (payload) => ipcRenderer.invoke('cde:browser:bounds', payload),
+  onBrowserUpdate: (listener) => subscribe('cde:browser:update', listener),
 }));
