@@ -3100,10 +3100,18 @@ async function runMultiPublish() {
     }
     const wechatProto = getPublishProtocols().find((p) => p.id === 'wechat') || getActiveProtocol();
     const compiledHtml = compileForProtocol(ast, wechatProto, opts);
+    const wechatHtml = compiledHtml.copyHtml || compiledHtml.previewHtml || '';
+    // Pre-seed system clipboard inside the click gesture so COSE's paste-based
+    // editors (e.g. WeChat MP) never fall back to stale user clipboard text.
+    if (wechatHtml) {
+      await copyRichHtml(wechatHtml, compiledHtml.copyText || rawMarkdown).catch(() => {});
+    }
     const taskData = {
       post: {
         title,
-        content: compiledHtml.copyHtml || compiledHtml.previewHtml || '',
+        content: wechatHtml,
+        body: wechatHtml,
+        wechatHtml,
         markdown: rawMarkdown,
         thumb,
         desc,
