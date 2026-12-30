@@ -17,6 +17,7 @@ import {
   renderXhsCards,
   renderXhsPreviewHtml,
   renderXhsText,
+  resolveImageUrl,
   sanitizeUrl,
   xWeightedLength,
 } from './publish.js';
@@ -95,7 +96,7 @@ function flattenTableLines(block) {
 }
 
 /* Inline HTML renderer driven by protocol capabilities (linkMode, styleMode, forClipboard) */
-function renderInlineHtml(nodes, caps, footnotes, forClipboard) {
+function renderInlineHtml(nodes, caps, footnotes, forClipboard, opts = {}) {
   const t = DEFAULT_STYLE;
   const rich = caps.styleMode === 'inline-rich';
   return (nodes || []).map((n) => {
@@ -108,16 +109,16 @@ function renderInlineHtml(nodes, caps, footnotes, forClipboard) {
           : `<code>${esc(n.value)}</code>`;
       case 'bold':
         return rich
-          ? `<strong style="font-weight:700;color:${t.heading};">${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</strong>`
-          : `<strong>${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</strong>`;
+          ? `<strong style="font-weight:700;color:${t.heading};">${renderInlineHtml(n.children, caps, footnotes, forClipboard, opts)}</strong>`
+          : `<strong>${renderInlineHtml(n.children, caps, footnotes, forClipboard, opts)}</strong>`;
       case 'italic':
         return rich
-          ? `<em style="font-style:italic;padding-right:0.14em;">${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</em>`
-          : `<em>${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</em>`;
+          ? `<em style="font-style:italic;padding-right:0.14em;">${renderInlineHtml(n.children, caps, footnotes, forClipboard, opts)}</em>`
+          : `<em>${renderInlineHtml(n.children, caps, footnotes, forClipboard, opts)}</em>`;
       case 'strike':
         return rich
-          ? `<del style="text-decoration:line-through;color:${t.muted};">${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</del>`
-          : `<del>${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</del>`;
+          ? `<del style="text-decoration:line-through;color:${t.muted};">${renderInlineHtml(n.children, caps, footnotes, forClipboard, opts)}</del>`
+          : `<del>${renderInlineHtml(n.children, caps, footnotes, forClipboard, opts)}</del>`;
       case 'link': {
         const href = sanitizeUrl(n.url);
         if (!href) return esc(n.text);
@@ -138,7 +139,7 @@ function renderInlineHtml(nodes, caps, footnotes, forClipboard) {
         return esc(n.text);
       }
       case 'image': {
-        const src = sanitizeUrl(n.url);
+        const src = resolveImageUrl(n.url, opts);
         if (!src) return esc(n.alt || '');
         if (forClipboard && isLocalAssetUrl(src)) {
           const label = localFileLabel(src);
@@ -165,7 +166,7 @@ function compileHtml(blocks, protocol, opts = {}) {
   for (const b of blocks) {
     switch (b.type) {
       case 'heading': {
-        const inner = renderInlineHtml(b.children, caps, footnotes, forClipboard);
+        const inner = renderInlineHtml(b.children, caps, footnotes, forClipboard, opts);
         if (rich) {
           if (b.level === 1) {
             parts.push(`<h1 style="font-size:20px;font-weight:700;line-height:1.45;text-align:center;color:${t.heading};margin:4px 0 18px;letter-spacing:-0.01em;">${inner}</h1>`);
@@ -190,14 +191,14 @@ function compileHtml(blocks, protocol, opts = {}) {
         break;
       }
       case 'paragraph': {
-        const inner = renderInlineHtml(b.children, caps, footnotes, forClipboard);
+        const inner = renderInlineHtml(b.children, caps, footnotes, forClipboard, opts);
         parts.push(rich
           ? `<p style="font-size:${t.fontSize}px;line-height:${t.lineHeight};color:${t.text};margin:0 0 15px;letter-spacing:0.01em;word-break:break-word;">${inner}</p>`
           : `<p style="font-size:16px;line-height:1.8;margin:0 0 16px;color:#333333;">${inner}</p>`);
         break;
       }
       case 'blockquote': {
-        const inner = renderInlineHtml(b.children, caps, footnotes, forClipboard);
+        const inner = renderInlineHtml(b.children, caps, footnotes, forClipboard, opts);
         parts.push(rich
           ? `<blockquote style="margin:16px 0;padding:12px 16px;border-left:3px solid ${t.accent};background:${t.accentSoft};color:${t.text};font-size:${t.fontSize - 0.5}px;line-height:1.75;border-radius:0 ${t.radius}px ${t.radius}px 0;">${inner}</blockquote>`
           : `<blockquote style="margin:16px 0;padding:10px 14px;color:#555555;background:#f7f7f7;"><p style="margin:0;line-height:1.75;">${inner}</p></blockquote>`);
@@ -216,7 +217,7 @@ function compileHtml(blocks, protocol, opts = {}) {
       case 'list': {
         const tag = b.ordered ? 'ol' : 'ul';
         const itemsHtml = b.items
-          .map((it) => `<li style="margin:0 0 6px;font-size:${rich ? t.fontSize : 16}px;line-height:${rich ? t.lineHeight : 1.8};color:${rich ? t.text : '#333333'};">${renderInlineHtml(it, caps, footnotes, forClipboard)}</li>`)
+          .map((it) => `<li style="margin:0 0 6px;font-size:${rich ? t.fontSize : 16}px;line-height:${rich ? t.lineHeight : 1.8};color:${rich ? t.text : '#333333'};">${renderInlineHtml(it, caps, footnotes, forClipboard, opts)}</li>`)
           .join('');
         parts.push(`<${tag} style="margin:0 0 16px;padding-left:22px;">${itemsHtml}</${tag}>`);
         break;
@@ -228,10 +229,10 @@ function compileHtml(blocks, protocol, opts = {}) {
           parts.push(`<ul style="margin:0 0 16px;padding-left:20px;">${items}</ul>`);
         } else {
           const ths = b.headers
-            .map((c) => `<th style="border:1px solid ${rich ? t.border : '#dddddd'};background:${rich ? t.accentSoft : '#f5f5f5'};color:${rich ? t.heading : '#222222'};padding:7px 10px;text-align:left;font-weight:600;font-size:13px;">${renderInlineHtml(c, caps, footnotes, forClipboard)}</th>`)
+            .map((c) => `<th style="border:1px solid ${rich ? t.border : '#dddddd'};background:${rich ? t.accentSoft : '#f5f5f5'};color:${rich ? t.heading : '#222222'};padding:7px 10px;text-align:left;font-weight:600;font-size:13px;">${renderInlineHtml(c, caps, footnotes, forClipboard, opts)}</th>`)
             .join('');
           const trs = b.rows
-            .map((r) => `<tr>${r.map((c) => `<td style="border:1px solid ${rich ? t.border : '#dddddd'};color:${rich ? t.text : '#333333'};padding:7px 10px;font-size:13px;line-height:1.55;">${renderInlineHtml(c, caps, footnotes, forClipboard)}</td>`).join('')}</tr>`)
+            .map((r) => `<tr>${r.map((c) => `<td style="border:1px solid ${rich ? t.border : '#dddddd'};color:${rich ? t.text : '#333333'};padding:7px 10px;font-size:13px;line-height:1.55;">${renderInlineHtml(c, caps, footnotes, forClipboard, opts)}</td>`).join('')}</tr>`)
             .join('');
           parts.push(`<table style="width:100%;border-collapse:collapse;margin:16px 0;"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`);
         }
@@ -241,7 +242,7 @@ function compileHtml(blocks, protocol, opts = {}) {
         parts.push(`<hr style="border:none;border-top:1px solid ${rich ? t.border : '#e5e5e5'};margin:22px 0;" />`);
         break;
       case 'image': {
-        const src = sanitizeUrl(b.url);
+        const src = resolveImageUrl(b.url, opts);
         if (!src) break;
         if (forClipboard && isLocalAssetUrl(src)) {
           const label = localFileLabel(src);
@@ -297,14 +298,14 @@ function compileHtml(blocks, protocol, opts = {}) {
 }
 
 /* Compile lowered AST into clean target Markdown (for Juejin, CSDN, etc.) */
-function renderInlineMarkdown(nodes, caps, footnotes, forClipboard = true) {
+function renderInlineMarkdown(nodes, caps, footnotes, forClipboard = true, opts = {}) {
   return (nodes || []).map((n) => {
     switch (n.type) {
       case 'text': return n.value;
       case 'code': return `\`${n.value}\``;
-      case 'bold': return `**${renderInlineMarkdown(n.children, caps, footnotes, forClipboard)}**`;
-      case 'italic': return `*${renderInlineMarkdown(n.children, caps, footnotes, forClipboard)}*`;
-      case 'strike': return `~~${renderInlineMarkdown(n.children, caps, footnotes, forClipboard)}~~`;
+      case 'bold': return `**${renderInlineMarkdown(n.children, caps, footnotes, forClipboard, opts)}**`;
+      case 'italic': return `*${renderInlineMarkdown(n.children, caps, footnotes, forClipboard, opts)}*`;
+      case 'strike': return `~~${renderInlineMarkdown(n.children, caps, footnotes, forClipboard, opts)}~~`;
       case 'link': {
         const href = sanitizeUrl(n.url);
         if (!href) return n.text;
@@ -320,7 +321,7 @@ function renderInlineMarkdown(nodes, caps, footnotes, forClipboard = true) {
         return n.text;
       }
       case 'image': {
-        const src = sanitizeUrl(n.url);
+        const src = resolveImageUrl(n.url, opts);
         if (!src) return n.alt || '';
         if (forClipboard && isLocalAssetUrl(src)) {
           return `[本地图片：${localFileLabel(src)}${n.alt ? ` · ${n.alt}` : ''} — 请上传后替换]`;
@@ -341,16 +342,16 @@ function compileMarkdown(blocks, protocol, opts = {}) {
   for (const b of blocks) {
     switch (b.type) {
       case 'heading':
-        out.push(`${'#'.repeat(b.level)} ${renderInlineMarkdown(b.children, caps, footnotes, forClipboard)}`);
+        out.push(`${'#'.repeat(b.level)} ${renderInlineMarkdown(b.children, caps, footnotes, forClipboard, opts)}`);
         break;
       case 'paragraph':
-        out.push(renderInlineMarkdown(b.children, caps, footnotes, forClipboard));
+        out.push(renderInlineMarkdown(b.children, caps, footnotes, forClipboard, opts));
         break;
       case 'blockquote':
         out.push(
           b.text
             .split('\n')
-            .map((l) => `> ${renderInlineMarkdown(parseInline(l), caps, footnotes, forClipboard)}`)
+            .map((l) => `> ${renderInlineMarkdown(parseInline(l), caps, footnotes, forClipboard, opts)}`)
             .join('\n'),
         );
         break;
@@ -362,15 +363,15 @@ function compileMarkdown(blocks, protocol, opts = {}) {
         }
         break;
       case 'list':
-        out.push(b.items.map((it, idx) => `${b.ordered ? `${idx + 1}.` : '-'} ${renderInlineMarkdown(it, caps, footnotes, forClipboard)}`).join('\n'));
+        out.push(b.items.map((it, idx) => `${b.ordered ? `${idx + 1}.` : '-'} ${renderInlineMarkdown(it, caps, footnotes, forClipboard, opts)}`).join('\n'));
         break;
       case 'table': {
         if (caps.tableMode === 'flatten') {
           out.push(flattenTableLines(b).map((l) => `- ${l}`).join('\n'));
         } else {
-          const head = `| ${b.headers.map((c) => renderInlineMarkdown(c, caps, footnotes, forClipboard)).join(' | ')} |`;
+          const head = `| ${b.headers.map((c) => renderInlineMarkdown(c, caps, footnotes, forClipboard, opts)).join(' | ')} |`;
           const sep = `| ${b.headers.map(() => '---').join(' | ')} |`;
-          const rows = b.rows.map((r) => `| ${r.map((c) => renderInlineMarkdown(c, caps, footnotes, forClipboard)).join(' | ')} |`);
+          const rows = b.rows.map((r) => `| ${r.map((c) => renderInlineMarkdown(c, caps, footnotes, forClipboard, opts)).join(' | ')} |`);
           out.push([head, sep, ...rows].join('\n'));
         }
         break;
@@ -379,7 +380,7 @@ function compileMarkdown(blocks, protocol, opts = {}) {
         out.push('---');
         break;
       case 'image': {
-        const src = sanitizeUrl(b.url);
+        const src = resolveImageUrl(b.url, opts);
         if (!src) break;
         if (forClipboard && isLocalAssetUrl(src)) {
           out.push(`[本地图片：${localFileLabel(src)}${b.alt ? ` · ${b.alt}` : ''} — 请上传后替换]`);

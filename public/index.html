@@ -54,17 +54,27 @@
               <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
               <input id="articleSearch" type="search" placeholder="搜索稿件…" />
             </div>
+            <button class="tb-icon" id="btnNewFolder" type="button" title="新建文件夹" aria-label="新建文件夹">
+              <svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6M9 13h6"/></svg>
+            </button>
             <button class="tb-icon" id="btnNewArticle" type="button" title="新建稿件" aria-label="新建稿件">
               <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
             </button>
           </div>
           <div class="list-meta-bar">
-            <span id="listCount">0 篇稿件</span>
+            <span id="listCount">0 篇</span>
             <button class="mini-filter active" data-filter="all" type="button">全部</button>
             <button class="mini-filter" data-filter="ready" type="button">待发</button>
             <button class="mini-filter" data-filter="drafting" type="button">草稿</button>
           </div>
-          <div class="sheet-list" id="sheetList"></div>
+          <div class="sheet-list vault-tree" id="sheetList"></div>
+          <div class="vault-foot" id="vaultFoot">
+            <span class="vault-name" id="vaultName" title="当前本地仓库">
+              <svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+              <span id="vaultNameText">articles</span>
+            </span>
+            <button class="vault-switch" id="btnChooseVault" type="button" hidden>切换仓库</button>
+          </div>
         </aside>
 
         <main class="editor-main">
@@ -263,8 +273,19 @@
     <form class="palette" id="newArticleForm" role="dialog" aria-modal="true" aria-label="新建稿件">
       <input class="palette-input" id="newArticleInput" type="text" maxlength="80" placeholder="输入新建稿件标题…" autocomplete="off" />
       <div class="palette-foot">
-        <span><kbd>Enter</kbd> 创建</span>
-        <span><kbd>Esc</kbd> 取消</span>
+        <span id="newArticleFolderHint">位置：根目录</span>
+        <span><kbd>Enter</kbd> 创建 · <kbd>Esc</kbd> 取消</span>
+      </div>
+    </form>
+  </div>
+
+  <!-- Folder Create / Rename Modal -->
+  <div class="palette-mask" id="folderModalMask" hidden>
+    <form class="palette" id="folderModalForm" role="dialog" aria-modal="true" aria-label="文件夹管理">
+      <input class="palette-input" id="folderModalInput" type="text" maxlength="80" placeholder="输入文件夹名称…" autocomplete="off" />
+      <div class="palette-foot">
+        <span id="folderModalHint">新建文件夹</span>
+        <span><kbd>Enter</kbd> 确认 · <kbd>Esc</kbd> 取消</span>
       </div>
     </form>
   </div>

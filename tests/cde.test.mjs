@@ -388,6 +388,67 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const travSlugUp = await postRaw('/api/articles/..%5Coutside/asset', validPng, { 'Content-Type': 'image/png' });
     assert.equal(travSlugUp.status, 400);
 
+    // Vault folder CRUD + nested article creation + move + relative asset roundtrip
+    const mkFolder = await rawRequest(port, 'POST', '/api/folders', { name: 'AI专栏' });
+    assert.equal(mkFolder.status, 201);
+    assert.equal(JSON.parse(mkFolder.body).folder.path, 'AI专栏');
+
+    const mkSub = await rawRequest(port, 'POST', '/api/folders', { path: 'AI专栏/工具篇' });
+    assert.equal(mkSub.status, 201);
+
+    const nestedArt = await rawRequest(port, 'POST', '/api/articles', { title: '第一篇', folder: 'AI专栏/工具篇' });
+    assert.equal(nestedArt.status, 201);
+    const nestedSlug = JSON.parse(nestedArt.body).article.slug;
+    assert.equal(nestedSlug, 'AI专栏/工具篇/第一篇');
+
+    // Upload image into nested article -> returns portable relativeUrl
+    const upNested = await postRaw(`/api/articles/${encodeURIComponent(nestedSlug)}/asset`, validPng, {
+      'Content-Type': 'image/png',
+      'X-Filename': 'cover.png',
+    });
+    assert.equal(upNested.status, 201);
+    const upNestedJson = JSON.parse(upNested.body);
+    assert.match(upNestedJson.relativeUrl, /^\.\/cover-.+\.png$/);
+    assert.equal((await rawGet(port, upNestedJson.url)).status, 200);
+
+    // Move nested article to parent folder -> asset still resolves under new slug
+    const moved = await rawRequest(port, 'POST', '/api/articles/move', { slug: nestedSlug, targetFolder: 'AI专栏' });
+    assert.equal(moved.status, 200);
+    const newSlug = JSON.parse(moved.body).newSlug;
+    assert.equal(newSlug, 'AI专栏/第一篇');
+    const movedAssetUrl = `/api/articles/${encodeURIComponent(newSlug)}/asset/${encodeURIComponent(upNestedJson.file)}`;
+    assert.equal((await rawGet(port, movedAssetUrl)).status, 200, 'asset must remain accessible after moving article');
+
+    // Delete empty subfolder succeeds; non-empty parent folder returns 409
+    const delEmpty = await rawRequest(port, 'DELETE', '/api/folders', { path: 'AI专栏/工具篇' });
+    assert.equal(delEmpty.status, 200);
+    const delNonEmpty = await rawRequest(port, 'DELETE', '/api/folders', { path: 'AI专栏' });
+    assert.equal(delNonEmpty.status, 409, 'non-empty folder deletion must be refused');
+
+    // Rename folder updates nested paths cleanly
+    const renamed = await rawRequest(port, 'PATCH', '/api/folders', { from: 'AI专栏', to: '深度专栏' });
+    assert.equal(renamed.status, 200);
+    const afterRename = JSON.parse((await rawGet(port, '/api/articles')).body);
+    assert.ok(afterRename.articles.some((a) => a.slug === '深度专栏/第一篇'), 'moved article should appear under renamed folder');
+    assert.ok(afterRename.folders.some((f) => f.path === '深度专栏'), 'renamed folder should appear in folders list');
+
+    // Loose .md file inside folder is discovered & readable
+    fs.writeFileSync(path.join(tmpRoot, 'articles', '深度专栏', '随笔.md'), '# 随笔标题\n\n内容\n', 'utf8');
+    const withLoose = JSON.parse((await rawGet(port, '/api/articles')).body);
+    const looseItem = withLoose.articles.find((a) => a.slug === '深度专栏/随笔.md');
+    assert.ok(looseItem && looseItem.kind === 'file' && looseItem.title === '随笔标题');
+    const readLoose = await rawGet(port, `/api/articles/${encodeURIComponent('深度专栏/随笔.md')}`);
+    assert.equal(readLoose.status, 200);
+
+    // Block moving folder into itself, hidden/traversal names, hidden asset reads, and nesting inside Page Bundles
+    assert.equal((await rawRequest(port, 'PATCH', '/api/folders', { from: '深度专栏', to: '深度专栏/子目录' })).status, 400);
+    assert.equal((await rawRequest(port, 'POST', '/api/folders', { path: '.git' })).status, 400);
+    assert.equal((await rawRequest(port, 'POST', '/api/folders', { path: '../escape' })).status, 400);
+    assert.equal((await rawRequest(port, 'POST', '/api/folders', { path: '深度专栏/第一篇/sub' })).status, 400);
+    fs.mkdirSync(path.join(tmpRoot, 'articles', '深度专栏', '.hidden'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, 'articles', '深度专栏', '.hidden', 'secret.png'), validPng);
+    assert.equal((await rawGet(port, `/api/articles/${encodeURIComponent('深度专栏/随笔.md')}/asset/.hidden/secret.png`)).status, 404);
+
     const fixMdForbidden = await rawGet(port, '/api/fixture/asset/kitchen-sink.md');
     assert.equal(fixMdForbidden.status, 403);
 
@@ -957,6 +1018,16 @@ test('desktop/publisher-core.mjs validates all 9 domestic protocols and generate
     path.join(fakeArticlesDir, 'demo', 'pic-1.png'),
   );
   assert.equal(
+    resolveLocalAssetFilePath(`/api/articles/${encodeURIComponent('AI专栏/第一篇')}/asset/pic-1.png`, { articlesDir: fakeArticlesDir }),
+    path.join(fakeArticlesDir, 'AI专栏', '第一篇', 'pic-1.png'),
+    'resolveLocalAssetFilePath must support nested Vault bundle slugs',
+  );
+  assert.equal(
+    resolveLocalAssetFilePath(`/api/articles/${encodeURIComponent('AI专栏/随笔.md')}/asset/pic-1.png`, { articlesDir: fakeArticlesDir }),
+    path.join(fakeArticlesDir, 'AI专栏', 'pic-1.png'),
+    'resolveLocalAssetFilePath must resolve loose .md asset relative to parent folder',
+  );
+  assert.equal(
     resolveLocalAssetFilePath('/api/articles/..%2Fsecret/asset/a.png', { articlesDir: fakeArticlesDir }),
     null,
     'resolveLocalAssetFilePath must block slug traversal',
@@ -1024,6 +1095,20 @@ test('desktop/publisher-core.mjs validates all 9 domestic protocols and generate
   assert.ok(mdSegs[0].text.includes('in-code.png'), 'fenced code block image must stay untouched');
   assert.equal(mdSegs[1].url, '/api/articles/demo/asset/shot.webp');
   assert.ok(mdSegs[2].text.includes('https://cdn.example.com/b.png'));
+
+  // compileForProtocol resolves relative ./image.png paths to /api/articles/<slug>/asset/... for preview/desktop while keeping copyText safe
+  const relAst = parseMarkdownAst('# 标题\n\n![相对图](./shot.png)\n');
+  const wechatProto = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', 'wechat.json'), 'utf8'));
+  const compiledRelWechat = compileForProtocol(relAst, wechatProto, { slug: 'AI专栏/第一篇' });
+  assert.equal(compiledRelWechat.localImages, 1, 'countLocalImages must count relative ./shot.png images');
+  assert.ok(compiledRelWechat.previewHtml.includes(`/api/articles/${encodeURIComponent('AI专栏/第一篇')}/asset/shot.png`), 'relative ./shot.png must resolve to article asset URL');
+  assert.ok(!compiledRelWechat.copyHtml.includes('./shot.png') && !compiledRelWechat.copyHtml.includes('/api/articles/'), 'copyHtml must sanitize relative local images');
+
+  const juejinProtoForRel = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', 'juejin.json'), 'utf8'));
+  const compiledRelMd = compileForProtocol(relAst, juejinProtoForRel, { slug: 'AI专栏/第一篇' });
+  assert.equal(compiledRelMd.localImages, 1);
+  assert.ok(compiledRelMd.desktopMarkdown.includes(`/api/articles/${encodeURIComponent('AI专栏/第一篇')}/asset/shot.png`));
+  assert.ok(!compiledRelMd.copyText.includes('./shot.png') && !compiledRelMd.copyText.includes('/api/articles/'));
 
   // compileForProtocol exposes desktopMarkdown with real local image URLs while copyText stays clipboard-safe
   const mdAst = parseMarkdownAst('# 标题\n\n![截图](/api/articles/demo/asset/s.png)\n');

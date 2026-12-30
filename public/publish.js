@@ -48,8 +48,39 @@ export function sanitizeUrl(raw) {
   return '';
 }
 
+const SAFE_REL_IMG_EXT_RE = /\.(png|jpe?g|webp|gif|svg)$/i;
+
+export function isRelativeAssetPath(raw) {
+  const s = String(raw || '').trim().split(/[?#]/)[0];
+  if (!s || s.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(s)) return false;
+  if (s.includes('\\') || s.includes('\0')) return false;
+  const cleaned = s.replace(/^\.\//, '');
+  if (!cleaned) return false;
+  const segs = cleaned.split('/');
+  if (segs.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) return false;
+  return SAFE_REL_IMG_EXT_RE.test(cleaned);
+}
+
+export function resolveImageUrl(raw, opts = {}) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (isRelativeAssetPath(s)) {
+    const cleaned = s.split(/[?#]/)[0].replace(/^\.\//, '');
+    let decoded = cleaned;
+    try { decoded = decodeURIComponent(cleaned); } catch { /* keep raw */ }
+    if (!isRelativeAssetPath(decoded)) return '';
+    if (opts.assetBaseUrl) {
+      const encoded = decoded.split('/').map((p) => encodeURIComponent(p).replace(/\(/g, '%28').replace(/\)/g, '%29')).join('/');
+      return `${String(opts.assetBaseUrl).replace(/\/+$/, '')}/${encoded}`;
+    }
+    return opts.slug ? assetUrl(opts.slug, decoded) : '';
+  }
+  return sanitizeUrl(s);
+}
+
 export function isLocalAssetUrl(url) {
   const s = String(url || '').trim();
+  if (isRelativeAssetPath(s)) return true;
   const lower = s.toLowerCase();
   if (lower.startsWith('/api/articles/') || lower.startsWith('/api/fixture/asset/')) return true;
   try {
@@ -64,7 +95,9 @@ export function isLocalAssetUrl(url) {
 }
 
 export function assetUrl(slug, file) {
-  return `/api/articles/${encodeURIComponent(slug)}/asset/${encodeURIComponent(file)}`;
+  const enc = (v) => encodeURIComponent(String(v || '')).replace(/\(/g, '%28').replace(/\)/g, '%29');
+  const encodedFile = String(file || '').split('/').map(enc).join('/');
+  return `/api/articles/${enc(slug)}/asset/${encodedFile}`;
 }
 
 /* Parse inline Markdown into typed AST nodes (supports balanced parens in URLs & inner * in **bold**) */
@@ -273,10 +306,14 @@ function resolveLocalImage(placeholder, opts = {}) {
   };
 }
 
+function isLocalOrRelativeImage(url) {
+  return isRelativeAssetPath(url) || isLocalAssetUrl(sanitizeUrl(url));
+}
+
 function countInlineLocalImages(nodes) {
   let n = 0;
   for (const node of nodes || []) {
-    if (node.type === 'image' && isLocalAssetUrl(sanitizeUrl(node.url))) n += 1;
+    if (node.type === 'image' && isLocalOrRelativeImage(node.url)) n += 1;
     else if (node.children) n += countInlineLocalImages(node.children);
   }
   return n;
@@ -287,7 +324,7 @@ export function countLocalImages(ast, opts = {}) {
   for (const b of ast) {
     if (b.type === 'image_placeholder' && resolveLocalImage(b.placeholder, opts)) {
       n += 1;
-    } else if (b.type === 'image' && isLocalAssetUrl(sanitizeUrl(b.url))) {
+    } else if (b.type === 'image' && isLocalOrRelativeImage(b.url)) {
       n += 1;
     } else if (b.children) {
       n += countInlineLocalImages(b.children);
