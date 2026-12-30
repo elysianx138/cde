@@ -2682,6 +2682,46 @@ body.resizing * {
 .pub-foot-left a.pub-link-btn { text-decoration: none; }
 .pub-foot-left a.pub-link-btn:hover { text-decoration: underline; }
 
+.upd-float {
+  position: fixed;
+  right: 16px;
+  bottom: 36px;
+  width: 296px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  z-index: 75;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.upd-float[hidden] { display: none; }
+.upd-float-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.upd-float-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.upd-float-sub {
+  font-size: 11.5px;
+  color: var(--t3);
+  line-height: 1.45;
+}
+.upd-float-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
 .toast {
   position: fixed;
   bottom: 38px;
