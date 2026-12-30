@@ -26,7 +26,24 @@ const APP_VERSION = process.env.CDE_VERSION || (() => {
 const WORKSPACE_ROOT = process.env.CDE_WORKSPACE
   ? path.resolve(process.env.CDE_WORKSPACE)
   : path.resolve(__dirname, '..');
-const ARTICLES_DIR = path.join(WORKSPACE_ROOT, 'articles');
+
+function resolveVaultRoot(workspaceRoot) {
+  const legacyArticles = path.join(workspaceRoot, 'articles');
+  if (fs.existsSync(legacyArticles)) return legacyArticles;
+  try {
+    if (fs.existsSync(workspaceRoot)) {
+      const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true });
+      const looksLikeVault = entries.some(
+        (e) => (e.isDirectory() && e.name === '.obsidian')
+          || (e.isFile() && !e.name.startsWith('.') && e.name.toLowerCase().endsWith('.md')),
+      );
+      if (looksLikeVault) return workspaceRoot;
+    }
+  } catch { /* fall back to legacyArticles */ }
+  return legacyArticles;
+}
+
+const ARTICLES_DIR = resolveVaultRoot(WORKSPACE_ROOT);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -148,9 +165,21 @@ function sanitizeUploadBaseName(rawName) {
   return cleaned || 'img';
 }
 
-function safeJoin(base, target) {
-  const resolved = path.resolve(base, target);
-  if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+function safeJoin(base, ...targets) {
+  const root = path.resolve(base);
+  const resolved = path.resolve(root, ...targets);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    return null;
+  }
+  try {
+    if (fs.existsSync(resolved) && fs.existsSync(root)) {
+      const realRoot = fs.realpathSync(root);
+      const realTarget = fs.realpathSync(resolved);
+      if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+        return null;
+      }
+    }
+  } catch {
     return null;
   }
   return resolved;
@@ -229,18 +258,70 @@ function extractExcerpt(md) {
   return plain.slice(0, 90);
 }
 
-function listArticles() {
-  if (!fs.existsSync(ARTICLES_DIR)) return [];
-  const entries = fs.readdirSync(ARTICLES_DIR, { withFileTypes: true });
-  const articles = [];
+function validateRelPath(raw, { allowEmpty = false } = {}) {
+  const s = String(raw ?? '').trim();
+  if (!s) return allowEmpty ? '' : null;
+  if (s.includes('\\') || s.includes('\0') || s.startsWith('/') || s.endsWith('/')) return null;
+  const segs = s.split('/');
+  for (const seg of segs) {
+    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.') || /[<>:"|?*\x00-\x1f]/.test(seg)) {
+      return null;
+    }
+  }
+  return segs.join('/');
+}
 
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const dir = path.join(ARTICLES_DIR, entry.name);
-    const manifestPath = path.join(dir, 'article.json');
+function isHiddenOrIgnoredName(name) {
+  return !name || name.startsWith('.') || name === 'node_modules';
+}
+
+function countMarkdownImages(md) {
+  const matches = String(md || '').match(/!\[[^\]]*\]\([^)]+\)/g);
+  return matches ? matches.length : 0;
+}
+
+function extractTitleFromMarkdown(md, fallback) {
+  const m = String(md || '').match(/^\s*#\s+(.+?)\s*$/m);
+  return m && m[1] ? m[1].trim() : fallback;
+}
+
+function isBundleDir(dirPath) {
+  if (fs.existsSync(path.join(dirPath, 'article.json'))) return true;
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  const hasEntryMd = entries.some((e) => e.isFile() && (e.name === 'article.md' || e.name === 'index.md'));
+  if (!hasEntryMd) return false;
+  const hasDocSubdir = entries.some((e) => e.isDirectory() && !isHiddenOrIgnoredName(e.name) && e.name !== 'assets' && e.name !== 'images');
+  return !hasDocSubdir;
+}
+
+function resolveArticleLocation(slug) {
+  const clean = validateRelPath(slug);
+  if (!clean) return null;
+  const full = safeJoin(ARTICLES_DIR, ...clean.split('/'));
+  if (!full || !fs.existsSync(full)) return null;
+  const stat = fs.statSync(full);
+
+  if (stat.isFile() && full.toLowerCase().endsWith('.md')) {
+    return {
+      kind: 'file',
+      slug: clean,
+      dir: path.dirname(full),
+      fullPath: full,
+      mdPath: full,
+      mdName: path.basename(full),
+      manifestPath: null,
+    };
+  }
+
+  if (stat.isDirectory()) {
+    const manifestPath = path.join(full, 'article.json');
     let manifest = null;
     let mdName = null;
-
     if (fs.existsSync(manifestPath)) {
       try {
         manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -251,81 +332,145 @@ function listArticles() {
         manifest = null;
       }
     }
-
     if (!mdName) {
-      const mdFiles = fs.readdirSync(dir).filter((f) => f.endsWith('.md'));
-      mdName = mdFiles.includes('article.md') ? 'article.md' : mdFiles[0] || null;
+      const mdFiles = fs.readdirSync(full).filter((f) => f.toLowerCase().endsWith('.md'));
+      mdName = mdFiles.includes('article.md')
+        ? 'article.md'
+        : (mdFiles.includes('index.md') ? 'index.md' : mdFiles[0] || null);
     }
-
-    if (!mdName) continue;
-    const mdPath = safeJoin(dir, mdName);
-    if (!mdPath || !fs.existsSync(mdPath)) continue;
-
-    const stat = fs.statSync(mdPath);
-    const raw = fs.readFileSync(mdPath, 'utf8');
-    const wordCount = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
-    const imgs = Array.isArray(manifest?.images) ? manifest.images : [];
-    const firstImg = imgs.find((im) => im && typeof im.file === 'string' && fs.existsSync(safeJoin(dir, im.file) || ''));
-
-    articles.push({
-      slug: entry.name,
-      title: manifest?.title || entry.name,
-      markdownFile: mdName,
-      status: manifest?.status || (manifest ? 'ready' : 'drafting'),
-      imagesCount: imgs.length,
-      cover: firstImg ? firstImg.file : null,
-      wordCount,
-      excerpt: extractExcerpt(raw),
-      hasManifest: Boolean(manifest),
-      updatedAt: stat.mtime.toISOString(),
-    });
+    if (!mdName) return null;
+    const mdPath = safeJoin(full, mdName);
+    if (!mdPath || !fs.existsSync(mdPath)) return null;
+    return {
+      kind: 'bundle',
+      slug: clean,
+      dir: full,
+      fullPath: full,
+      mdPath,
+      mdName,
+      manifestPath,
+      manifest,
+    };
   }
 
+  return null;
+}
+
+function scanVault() {
+  if (!fs.existsSync(ARTICLES_DIR)) return { articles: [], folders: [] };
+  const articles = [];
+  const folders = [];
+
+  const walk = (absDir, relDir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (isHiddenOrIgnoredName(entry.name)) continue;
+      const full = path.join(absDir, entry.name);
+      const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+
+      if (entry.isDirectory()) {
+        if (isBundleDir(full)) {
+          const loc = resolveArticleLocation(rel);
+          if (!loc) continue;
+          const stat = fs.statSync(loc.mdPath);
+          const raw = fs.readFileSync(loc.mdPath, 'utf8');
+          const wordCount = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
+          const imgs = Array.isArray(loc.manifest?.images) ? loc.manifest.images : [];
+          const firstImg = imgs.find((im) => im && typeof im.file === 'string' && fs.existsSync(safeJoin(loc.dir, im.file) || ''));
+          articles.push({
+            slug: rel,
+            folder: relDir,
+            kind: 'bundle',
+            title: loc.manifest?.title || extractTitleFromMarkdown(raw, entry.name),
+            markdownFile: loc.mdName,
+            status: loc.manifest?.status || (loc.manifest ? 'ready' : 'drafting'),
+            imagesCount: Math.max(imgs.length, countMarkdownImages(raw)),
+            cover: firstImg ? firstImg.file : null,
+            wordCount,
+            excerpt: extractExcerpt(raw),
+            hasManifest: Boolean(loc.manifest),
+            updatedAt: stat.mtime.toISOString(),
+          });
+        } else {
+          folders.push({ path: rel, name: entry.name, parent: relDir });
+          walk(full, rel);
+        }
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+        const stat = fs.statSync(full);
+        const raw = fs.readFileSync(full, 'utf8');
+        const wordCount = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
+        const baseName = entry.name.replace(/\.md$/i, '');
+        articles.push({
+          slug: rel,
+          folder: relDir,
+          kind: 'file',
+          title: extractTitleFromMarkdown(raw, baseName),
+          markdownFile: entry.name,
+          status: 'drafting',
+          imagesCount: countMarkdownImages(raw),
+          cover: null,
+          wordCount,
+          excerpt: extractExcerpt(raw),
+          hasManifest: false,
+          updatedAt: stat.mtime.toISOString(),
+        });
+      }
+    }
+  };
+
+  walk(ARTICLES_DIR, '');
   articles.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return articles;
+  folders.sort((a, b) => a.path.localeCompare(b.path, 'zh-CN'));
+  return { articles, folders };
+}
+
+function listArticles() {
+  return scanVault().articles;
 }
 
 function readArticle(slug) {
-  const dir = safeJoin(ARTICLES_DIR, slug);
-  if (!dir || !fs.existsSync(dir)) return null;
-
-  const manifestPath = path.join(dir, 'article.json');
-  let manifest = null;
-  let mdName = null;
-
-  if (fs.existsSync(manifestPath)) {
-    try {
-      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (typeof manifest.markdown === 'string' && manifest.markdown.trim()) {
-        mdName = manifest.markdown.trim();
-      }
-    } catch {
-      manifest = null;
-    }
-  }
-
-  if (!mdName) {
-    const mdFiles = fs.readdirSync(dir).filter((f) => f.endsWith('.md'));
-    mdName = mdFiles.includes('article.md') ? 'article.md' : mdFiles[0] || null;
-  }
-  if (!mdName) return null;
-
-  const mdPath = safeJoin(dir, mdName);
-  if (!mdPath || !fs.existsSync(mdPath)) return null;
-
-  const content = fs.readFileSync(mdPath, 'utf8');
+  const loc = resolveArticleLocation(slug);
+  if (!loc) return null;
+  const content = fs.readFileSync(loc.mdPath, 'utf8');
+  const folder = loc.slug.includes('/') ? loc.slug.slice(0, loc.slug.lastIndexOf('/')) : '';
+  const fallbackName = path.basename(loc.slug).replace(/\.md$/i, '');
   return {
-    slug,
-    title: manifest?.title || slug,
-    markdownFile: mdName,
-    status: manifest?.status || (manifest ? 'ready' : 'drafting'),
-    manifest,
+    slug: loc.slug,
+    folder,
+    kind: loc.kind,
+    title: loc.manifest?.title || extractTitleFromMarkdown(content, fallbackName),
+    markdownFile: loc.mdName,
+    status: loc.manifest?.status || (loc.manifest ? 'ready' : 'drafting'),
+    manifest: loc.manifest || null,
     content,
   };
 }
 
 function saveArticle(slug, content, title, initialStatus = null) {
-  const dir = safeJoin(ARTICLES_DIR, slug);
+  const clean = validateRelPath(slug);
+  if (!clean) return null;
+  const existing = resolveArticleLocation(clean);
+
+  if (existing && existing.kind === 'file') {
+    fs.writeFileSync(existing.mdPath, content, 'utf8');
+    const folder = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
+    return {
+      slug: clean,
+      folder,
+      kind: 'file',
+      title: (typeof title === 'string' && title.trim()) ? title.trim() : extractTitleFromMarkdown(content, path.basename(clean, '.md')),
+      markdownFile: existing.mdName,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const dir = safeJoin(ARTICLES_DIR, ...clean.split('/'));
   if (!dir) return null;
   fs.mkdirSync(dir, { recursive: true });
 
@@ -358,9 +503,12 @@ function saveArticle(slug, content, title, initialStatus = null) {
     manifest = nextManifest;
   }
 
+  const folder = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
   return {
-    slug,
-    title: manifest?.title || slug,
+    slug: clean,
+    folder,
+    kind: 'bundle',
+    title: manifest?.title || path.basename(clean),
     markdownFile: mdName,
     updatedAt: new Date().toISOString(),
   };
@@ -463,21 +611,53 @@ function sanitizeSlug(raw) {
   const cleaned = String(raw || '')
     .trim()
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
-    .replace(/\.+$/g, '')
+    .replace(/^\.+|\.+$/g, '')
     .slice(0, 80);
   return cleaned || `untitled-${Date.now()}`;
 }
 
-function resolveUniqueSlug(baseSlug) {
-  const firstDir = safeJoin(ARTICLES_DIR, baseSlug);
-  if (firstDir && !fs.existsSync(firstDir)) return baseSlug;
+function hasBundleAncestor(relPath) {
+  const segs = String(relPath || '').split('/').filter(Boolean);
+  for (let i = 1; i <= segs.length; i++) {
+    const dir = safeJoin(ARTICLES_DIR, ...segs.slice(0, i));
+    if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory() && isBundleDir(dir)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function moveReferencedSiblingAssets(mdPath, srcDir, destDir) {
+  if (path.resolve(srcDir) === path.resolve(destDir)) return;
+  let md = '';
+  try { md = fs.readFileSync(mdPath, 'utf8'); } catch { return; }
+  const re = /!\[[^\]]*\]\(\.?\/?([^)\s?#]+\.(?:png|jpe?g|webp|gif))\)/gi;
+  let m;
+  while ((m = re.exec(md)) !== null) {
+    let rawFile = m[1];
+    try { rawFile = decodeURIComponent(rawFile); } catch { /* keep raw */ }
+    const cleanFile = validateRelPath(rawFile);
+    if (!cleanFile || cleanFile.includes('/')) continue;
+    const srcFile = safeJoin(srcDir, cleanFile);
+    const dstFile = safeJoin(destDir, cleanFile);
+    if (srcFile && dstFile && fs.existsSync(srcFile) && !fs.existsSync(dstFile)) {
+      try { fs.copyFileSync(srcFile, dstFile); } catch { /* best-effort */ }
+    }
+  }
+}
+
+function resolveUniqueSlug(baseSlug, folder = '') {
+  const prefix = folder ? `${folder}/` : '';
+  const firstRel = `${prefix}${baseSlug}`;
+  const firstDir = safeJoin(ARTICLES_DIR, ...firstRel.split('/'));
+  if (firstDir && !fs.existsSync(firstDir)) return firstRel;
   for (let n = 2; n < 1000; n++) {
     const suffix = `-${n}`;
-    const candidate = `${baseSlug.slice(0, 80 - suffix.length)}${suffix}`;
-    const dir = safeJoin(ARTICLES_DIR, candidate);
+    const candidate = `${prefix}${baseSlug.slice(0, 80 - suffix.length)}${suffix}`;
+    const dir = safeJoin(ARTICLES_DIR, ...candidate.split('/'));
     if (dir && !fs.existsSync(dir)) return candidate;
   }
-  return `${baseSlug.slice(0, 64)}-${Date.now()}`;
+  return `${prefix}${baseSlug.slice(0, 64)}-${Date.now()}`;
 }
 
 function serveStatic(reqPath, res) {
@@ -512,18 +692,113 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/articles') {
-      const articles = listArticles();
-      return sendJson(res, 200, { articles, root: ARTICLES_DIR });
+      const { articles, folders } = scanVault();
+      return sendJson(res, 200, {
+        articles,
+        folders,
+        root: ARTICLES_DIR,
+        vaultName: path.basename(ARTICLES_DIR),
+      });
     }
 
     if (req.method === 'POST' && pathname === '/api/articles') {
       const payload = JSON.parse((await readBody(req)) || '{}');
-      const slug = resolveUniqueSlug(sanitizeSlug(payload.title || payload.slug));
-      const title = String(payload.title || slug).trim();
+      const folder = validateRelPath(payload.folder || '', { allowEmpty: true });
+      if (folder === null) return sendJson(res, 400, { error: 'Invalid folder path' });
+      const slug = resolveUniqueSlug(sanitizeSlug(payload.title || payload.slug), folder);
+      const title = String(payload.title || path.basename(slug)).trim();
       const initial = `# ${title}\n\n在这里开始写作，或点击右侧 **✦** 与 Gemini / Antigravity 讨论选题与结构。\n`;
       const saved = saveArticle(slug, initial, title, 'drafting');
       if (!saved) return sendJson(res, 400, { error: 'Invalid article path' });
       return sendJson(res, 201, { article: saved, content: initial });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/articles/move') {
+      const payload = JSON.parse((await readBody(req)) || '{}');
+      const srcSlug = validateRelPath(payload.slug);
+      const targetFolder = validateRelPath(payload.targetFolder || '', { allowEmpty: true });
+      if (!srcSlug || targetFolder === null) {
+        return sendJson(res, 400, { error: 'Invalid slug or targetFolder' });
+      }
+      if (targetFolder && hasBundleAncestor(targetFolder)) {
+        return sendJson(res, 400, { error: '不能将稿件移入另一篇稿件包内' });
+      }
+      const loc = resolveArticleLocation(srcSlug);
+      if (!loc) return sendJson(res, 404, { error: 'Article not found' });
+      const baseName = path.basename(loc.slug);
+      const destSlug = targetFolder ? `${targetFolder}/${baseName}` : baseName;
+      if (destSlug === loc.slug) {
+        return sendJson(res, 200, { ok: true, oldSlug: loc.slug, newSlug: destSlug, folder: targetFolder });
+      }
+      if (loc.kind === 'bundle' && (targetFolder.toLowerCase() === loc.slug.toLowerCase() || targetFolder.toLowerCase().startsWith(`${loc.slug.toLowerCase()}/`))) {
+        return sendJson(res, 400, { error: 'Cannot move article into itself' });
+      }
+      const destDir = targetFolder ? safeJoin(ARTICLES_DIR, ...targetFolder.split('/')) : ARTICLES_DIR;
+      const destFull = safeJoin(ARTICLES_DIR, ...destSlug.split('/'));
+      if (!destDir || !destFull) return sendJson(res, 400, { error: 'Invalid destination path' });
+      if (fs.existsSync(destFull)) return sendJson(res, 409, { error: '目标目录已存在同名稿件' });
+      fs.mkdirSync(destDir, { recursive: true });
+      if (loc.kind === 'file') {
+        moveReferencedSiblingAssets(loc.mdPath, loc.dir, destDir);
+      }
+      fs.renameSync(loc.fullPath, destFull);
+      return sendJson(res, 200, { ok: true, oldSlug: loc.slug, newSlug: destSlug, folder: targetFolder });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/folders') {
+      const payload = JSON.parse((await readBody(req)) || '{}');
+      const parent = validateRelPath(payload.parent || '', { allowEmpty: true });
+      if (parent === null) return sendJson(res, 400, { error: 'Invalid parent folder' });
+      const rawPath = payload.path
+        ? String(payload.path)
+        : (parent ? `${parent}/${String(payload.name || '').trim()}` : String(payload.name || '').trim());
+      const cleanPath = validateRelPath(rawPath);
+      if (!cleanPath) return sendJson(res, 400, { error: 'Invalid folder name' });
+      if (hasBundleAncestor(cleanPath)) return sendJson(res, 400, { error: '不能在稿件包内新建子文件夹' });
+      const full = safeJoin(ARTICLES_DIR, ...cleanPath.split('/'));
+      if (!full) return sendJson(res, 400, { error: 'Invalid folder path' });
+      if (fs.existsSync(full)) return sendJson(res, 409, { error: '文件夹已存在' });
+      fs.mkdirSync(full, { recursive: true });
+      const parentOut = cleanPath.includes('/') ? cleanPath.slice(0, cleanPath.lastIndexOf('/')) : '';
+      return sendJson(res, 201, {
+        folder: { path: cleanPath, name: path.basename(cleanPath), parent: parentOut },
+      });
+    }
+
+    if (req.method === 'PATCH' && pathname === '/api/folders') {
+      const payload = JSON.parse((await readBody(req)) || '{}');
+      const from = validateRelPath(payload.from);
+      const to = validateRelPath(payload.to);
+      if (!from || !to) return sendJson(res, 400, { error: 'Invalid folder path' });
+      if (from === to) return sendJson(res, 200, { ok: true, from, to });
+      if (to.toLowerCase().startsWith(`${from.toLowerCase()}/`)) return sendJson(res, 400, { error: '不能将文件夹移动到自身子目录' });
+      const srcFull = safeJoin(ARTICLES_DIR, ...from.split('/'));
+      const dstFull = safeJoin(ARTICLES_DIR, ...to.split('/'));
+      if (!srcFull || !dstFull || !fs.existsSync(srcFull) || !fs.statSync(srcFull).isDirectory()) {
+        return sendJson(res, 404, { error: 'Folder not found' });
+      }
+      if (isBundleDir(srcFull)) return sendJson(res, 400, { error: '不能将稿件包当作文件夹重命名' });
+      const isCaseOnlyRename = from.toLowerCase() === to.toLowerCase();
+      if (!isCaseOnlyRename && fs.existsSync(dstFull)) return sendJson(res, 409, { error: '目标名称已存在' });
+      fs.mkdirSync(path.dirname(dstFull), { recursive: true });
+      fs.renameSync(srcFull, dstFull);
+      return sendJson(res, 200, { ok: true, from, to });
+    }
+
+    if (req.method === 'DELETE' && pathname === '/api/folders') {
+      const payload = JSON.parse((await readBody(req)) || '{}');
+      const target = validateRelPath(payload.path);
+      if (!target) return sendJson(res, 400, { error: 'Invalid folder path' });
+      const full = safeJoin(ARTICLES_DIR, ...target.split('/'));
+      if (!full || !fs.existsSync(full) || !fs.statSync(full).isDirectory()) {
+        return sendJson(res, 404, { error: 'Folder not found' });
+      }
+      const allEntries = fs.readdirSync(full);
+      if (allEntries.length > 0) {
+        return sendJson(res, 409, { error: '文件夹非空，请先移出其中文件' });
+      }
+      fs.rmdirSync(full);
+      return sendJson(res, 200, { ok: true, path: target });
     }
 
     if (pathname.startsWith('/api/articles/')) {
@@ -534,16 +809,17 @@ const server = http.createServer(async (req, res) => {
       } catch {
         return sendJson(res, 400, { error: 'Invalid URL encoding' });
       }
-      const slug = parts[0];
-      if (!slug || slug === '.' || slug.includes('..') || slug.includes('/') || slug.includes('\\')) {
+      const slug = validateRelPath(parts[0]);
+      if (!slug) {
         return sendJson(res, 400, { error: 'Invalid slug' });
       }
       // Upload local raster image into article folder: POST /api/articles/:slug/asset
       if (req.method === 'POST' && parts[1] === 'asset' && parts.length === 2) {
-        const dir = safeJoin(ARTICLES_DIR, slug);
-        if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+        const loc = resolveArticleLocation(slug);
+        if (!loc || !fs.existsSync(loc.dir) || !fs.statSync(loc.dir).isDirectory()) {
           return sendJson(res, 404, { error: 'Article not found' });
         }
+        const dir = loc.dir;
         let buf;
         try {
           buf = await readRawBody(req, 10 * 1024 * 1024);
@@ -572,15 +848,16 @@ const server = http.createServer(async (req, res) => {
         fs.writeFileSync(targetPath, buf);
         return sendJson(res, 201, {
           file: finalName,
+          relativeUrl: `./${encodeAssetSegment(finalName)}`,
           url: `/api/articles/${encodeAssetSegment(slug)}/asset/${encodeAssetSegment(finalName)}`,
           size: buf.length,
         });
       }
       // Serve safe local article images: GET /api/articles/:slug/asset/:file
       if (req.method === 'GET' && parts[1] === 'asset' && parts.length >= 3) {
-        const fileName = parts.slice(2).join('/');
-        const dir = safeJoin(ARTICLES_DIR, slug);
-        const filePath = dir ? safeJoin(dir, fileName) : null;
+        const cleanFile = validateRelPath(parts.slice(2).join('/'));
+        const loc = cleanFile ? resolveArticleLocation(slug) : null;
+        const filePath = loc ? safeJoin(loc.dir, ...cleanFile.split('/')) : null;
         if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
           res.writeHead(404);
           return res.end('Not Found');

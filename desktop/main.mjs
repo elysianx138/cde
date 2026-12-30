@@ -24,10 +24,27 @@ const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 const MAX_STDERR_CHARS = 8192;
 
+function resolveVaultArticlesDir(workspaceRoot) {
+  if (!workspaceRoot) return '';
+  const legacyArticles = path.join(workspaceRoot, 'articles');
+  if (fs.existsSync(legacyArticles)) return legacyArticles;
+  try {
+    if (fs.existsSync(workspaceRoot)) {
+      const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true });
+      const looksLikeVault = entries.some(
+        (e) => (e.isDirectory() && e.name === '.obsidian')
+          || (e.isFile() && !e.name.startsWith('.') && e.name.toLowerCase().endsWith('.md')),
+      );
+      if (looksLikeVault) return workspaceRoot;
+    }
+  } catch { /* fall back to legacyArticles */ }
+  return legacyArticles;
+}
+
 const publisher = createDesktopPublisher({
   protocolsDir: PROTOCOLS_DIR,
   iconPath: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
-  getArticlesDir: () => (currentWorkspace ? path.join(currentWorkspace, 'articles') : ''),
+  getArticlesDir: () => resolveVaultArticlesDir(currentWorkspace),
   fixturesDir: FIXTURES_DIR,
 });
 
@@ -423,6 +440,12 @@ function isTrustedKernelIpc(event) {
 }
 
 function registerPublishIpc() {
+  ipcMain.handle('cde:workspace:choose', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    await chooseWorkspace();
+    return { ok: true };
+  });
+
   ipcMain.handle('cde:publish:check', async (event, platformIds) => {
     if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
     const list = Array.isArray(platformIds) ? platformIds.map((x) => String(x)) : [];

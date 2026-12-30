@@ -10,9 +10,17 @@ export const VALID_PASTE_MODES = new Set(['html', 'markdown']);
 export const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 
 function isSafePathSegment(seg) {
-  if (!seg || seg === '.' || seg === '..') return false;
+  if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) return false;
   if (seg.includes('/') || seg.includes('\\') || seg.includes('\0')) return false;
   return true;
+}
+
+function splitSafeRelSegments(relPath) {
+  const raw = String(relPath || '').trim();
+  if (!raw || raw.includes('\\') || raw.includes('\0') || raw.startsWith('/') || raw.endsWith('/')) return null;
+  const segs = raw.split('/');
+  if (!segs.every(isSafePathSegment)) return null;
+  return segs;
 }
 
 function safeResolveUnder(rootDir, ...segments) {
@@ -36,14 +44,15 @@ function unescapeHtmlAttr(raw) {
 /**
  * Safely resolve a CDE local asset URL (`/api/articles/:slug/asset/:file` or
  * `/api/fixture/asset/:file`) to an absolute raster image path inside
- * `articlesDir` or `fixturesDir`. Blocks path traversal and non-raster files.
+ * `articlesDir` or `fixturesDir`. Supports nested Vault folders and loose `.md`
+ * files while blocking path traversal and non-raster files.
  */
 export function resolveLocalAssetFilePath(localUrl, { articlesDir = '', fixturesDir = '' } = {}) {
   let raw = String(localUrl || '').trim();
   if (!raw) return null;
   raw = raw.split(/[?#]/)[0];
 
-  const artMatch = raw.match(/^\/api\/articles\/([^/]+)\/asset\/([^/]+)$/);
+  const artMatch = raw.match(/^\/api\/articles\/([^/]+)\/asset\/(.+)$/);
   if (artMatch) {
     let slug;
     let file;
@@ -53,9 +62,14 @@ export function resolveLocalAssetFilePath(localUrl, { articlesDir = '', fixtures
     } catch {
       return null;
     }
-    if (!isSafePathSegment(slug) || !isSafePathSegment(file)) return null;
-    if (!ALLOWED_IMAGE_EXTS.has(path.extname(file).toLowerCase())) return null;
-    return safeResolveUnder(articlesDir, slug, file);
+    const slugSegs = splitSafeRelSegments(slug);
+    const fileSegs = splitSafeRelSegments(file);
+    if (!slugSegs || !fileSegs) return null;
+    if (!ALLOWED_IMAGE_EXTS.has(path.extname(fileSegs[fileSegs.length - 1]).toLowerCase())) return null;
+    const baseSegs = slugSegs[slugSegs.length - 1].toLowerCase().endsWith('.md')
+      ? slugSegs.slice(0, -1)
+      : slugSegs;
+    return safeResolveUnder(articlesDir, ...baseSegs, ...fileSegs);
   }
 
   const fixMatch = raw.match(/^\/api\/fixture\/asset\/([^/]+)$/);

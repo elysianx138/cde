@@ -13,9 +13,29 @@ import { tags } from '@lezer/highlight';
 const IMG_PLACEHOLDER_RE = /^【此处插入图片：([^】]+)】$/;
 const MD_IMG_LINE_RE = /^!\[([^\]]*)\]\(([^)]+)\)$/;
 
-function sanitizeImageUrl(raw) {
+function sanitizeImageUrl(raw, ctx = null) {
   const s = String(raw || '').trim();
   if (!s) return '';
+  if (!s.startsWith('/') && !/^[a-z][a-z0-9+.-]*:/i.test(s) && !s.includes('\\') && !s.includes('\0')) {
+    const cleaned = s.split(/[?#]/)[0].replace(/^\.\//, '');
+    let decoded = cleaned;
+    try { decoded = decodeURIComponent(cleaned); } catch { /* keep raw */ }
+    const segs = decoded.split('/');
+    const safeRel = cleaned
+      && !segs.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))
+      && /\.(png|jpe?g|webp|gif|svg)$/i.test(decoded);
+    if (safeRel && ctx) {
+      const enc = (v) => encodeURIComponent(v).replace(/\(/g, '%28').replace(/\)/g, '%29');
+      const encFile = segs.map(enc).join('/');
+      if (ctx.assetBaseUrl) {
+        return `${String(ctx.assetBaseUrl).replace(/\/+$/, '')}/${encFile}`;
+      }
+      if (ctx.slug) {
+        return `/api/articles/${enc(ctx.slug)}/asset/${encFile}`;
+      }
+    }
+    return '';
+  }
   if (s.startsWith('/')) {
     try {
       const u = new URL(s, 'http://cde.local');
@@ -125,7 +145,7 @@ function buildImageDecorations(state, liveEnabled) {
 
     const mdMatch = trimmed.match(MD_IMG_LINE_RE);
     if (mdMatch) {
-      const safeUrl = sanitizeImageUrl(mdMatch[2]);
+      const safeUrl = sanitizeImageUrl(mdMatch[2], ctx);
       if (safeUrl) {
         builder.add(
           line.to,

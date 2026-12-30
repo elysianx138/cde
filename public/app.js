@@ -1,7 +1,7 @@
 import { buildCosePayload, createCoseBridge, safeExternalUrl, safePublicThumb } from './cose-bridge.js';
 import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
-import { parseMarkdownAst } from './publish.js';
+import { assetUrl, parseMarkdownAst } from './publish.js';
 
 const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'profile'];
 const HEAT_COLORS = ['#eff2f5', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
@@ -26,9 +26,27 @@ function loadSavedPublishTargets() {
 const coseBridge = createCoseBridge(window);
 const desktopBridge = window.cdeDesktop?.isDesktop ? window.cdeDesktop : null;
 
+function loadCollapsedFolders() {
+  try {
+    const raw = localStorage.getItem('cde.collapsedFolders');
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return new Set(arr.map(String));
+    }
+  } catch { /* ignore */ }
+  return new Set();
+}
+
 const state = {
   view: 'write',
   articles: [],
+  folders: [],
+  vaultName: 'articles',
+  vaultRoot: '',
+  collapsedFolders: loadCollapsedFolders(),
+  newArticleFolder: '',
+  folderModal: { mode: 'create', parent: '', targetPath: '' },
+  draggingSlug: null,
   activeSlug: null,
   activeTitle: '',
   activeManifest: null,
@@ -110,10 +128,6 @@ function showToast(msg, ms = 1600) {
   el.hidden = false;
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => { el.hidden = true; }, ms);
-}
-
-function assetUrl(slug, file) {
-  return `/api/articles/${encodeURIComponent(slug)}/asset/${encodeURIComponent(file)}`;
 }
 
 /* Live Markdown Syntax Highlighting (keeps exact text metrics with transparent textarea) */
@@ -354,42 +368,210 @@ function switchView(view) {
   if (view === 'profile') renderProfile();
 }
 
+function saveCollapsedFolders() {
+  try {
+    localStorage.setItem('cde.collapsedFolders', JSON.stringify(Array.from(state.collapsedFolders)));
+  } catch { /* ignore */ }
+}
+
+function renderArticleRowHtml(a, depth, { showFolder = false } = {}) {
+  const active = a.slug === state.activeSlug ? 'active' : '';
+  const dotCls = a.status === 'published' ? 'published' : a.status === 'ready' ? 'ready' : '';
+  const thumbHtml = a.cover
+    ? `<span class="tree-thumb"><img src="${esc(assetUrl(a.slug, a.cover))}" alt="" loading="lazy" /></span>`
+    : '';
+  const folderTag = showFolder && a.folder
+    ? `<span class="row-folder-tag" title="${esc(a.folder)}">${esc(a.folder.split('/').pop())}</span>`
+    : '';
+  const imgMeta = a.imagesCount > 0 ? `<span>·</span><span>${a.imagesCount} 图</span>` : '';
+  return `
+    <button class="tree-file ${active}" style="--depth:${depth}" data-slug="${esc(a.slug)}" draggable="true" type="button">
+      <div class="row-body">
+        <div class="row-head">
+          <i class="st-dot ${dotCls}"></i>
+          <span class="row-title">${esc(a.title)}</span>
+        </div>
+        <div class="row-meta">
+          ${folderTag}
+          <span>${fmtNum(a.wordCount || 0)} 字</span>
+          ${imgMeta}
+          <span>·</span>
+          <span>${a.updatedAt.slice(5, 10)}</span>
+        </div>
+      </div>
+      ${thumbHtml}
+    </button>`;
+}
+
+function buildVaultTree(folders, articles) {
+  const root = { path: '', name: '', children: new Map(), articles: [] };
+  const ensureNode = (folderPath) => {
+    if (!folderPath) return root;
+    const segs = folderPath.split('/');
+    let cur = root;
+    let acc = '';
+    for (const seg of segs) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      if (!cur.children.has(seg)) {
+        cur.children.set(seg, { path: acc, name: seg, children: new Map(), articles: [] });
+      }
+      cur = cur.children.get(seg);
+    }
+    return cur;
+  };
+  for (const f of folders || []) ensureNode(f.path);
+  for (const a of articles || []) {
+    ensureNode(a.folder || '').articles.push(a);
+  }
+  const countTotal = (node) => {
+    let n = node.articles.length;
+    for (const child of node.children.values()) n += countTotal(child);
+    node.totalCount = n;
+    return n;
+  };
+  countTotal(root);
+  return root;
+}
+
+const CHEV_SVG = '<svg class="tree-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>';
+const FOLDER_SVG = '<svg class="tree-ficon" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+const ACT_ADD_SVG = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
+const ACT_EDIT_SVG = '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+const ACT_DEL_SVG = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+
 function renderSheetList() {
   const q = ($('articleSearch').value || '').trim().toLowerCase();
   const filtered = state.articles.filter((a) => {
     if (state.filter === 'ready' && a.status !== 'ready') return false;
     if (state.filter === 'drafting' && a.status === 'ready') return false;
     if (!q) return true;
-    return a.title.toLowerCase().includes(q) || a.slug.toLowerCase().includes(q);
+    return a.title.toLowerCase().includes(q)
+      || a.slug.toLowerCase().includes(q)
+      || (a.folder || '').toLowerCase().includes(q);
   });
-  $('listCount').textContent = `${filtered.length} 篇稿件`;
+  $('listCount').textContent = `${filtered.length} 篇`;
 
-  $('sheetList').innerHTML = filtered.map((a) => {
-    const active = a.slug === state.activeSlug ? 'active' : '';
-    const thumb = a.cover
-      ? `<img src="${assetUrl(a.slug, a.cover)}" alt="" loading="lazy" />`
-      : IMG_ICON;
-    const dotCls = a.status === 'published' ? 'published' : a.status === 'ready' ? 'ready' : '';
-    return `
-      <button class="sheet-row ${active}" data-slug="${esc(a.slug)}" type="button">
-        <span class="thumb">${thumb}</span>
-        <div class="row-body">
-          <div class="row-title">${esc(a.title)}</div>
-          <div class="row-meta">
-            <i class="st-dot ${dotCls}"></i>
-            <span>${fmtNum(a.wordCount || 0)} 字</span>
-            <span>·</span>
-            <span>${a.imagesCount || 0} 图</span>
-            <span>·</span>
-            <span>${a.updatedAt.slice(5, 10)}</span>
-          </div>
-        </div>
-      </button>`;
-  }).join('') || '<div class="empty-line">无匹配稿件</div>';
+  const listEl = $('sheetList');
+  const flatMode = Boolean(q) || state.filter !== 'all';
 
-  $('sheetList').querySelectorAll('[data-slug]').forEach((btn) => {
+  if (flatMode) {
+    listEl.innerHTML = filtered.map((a) => renderArticleRowHtml(a, 0, { showFolder: true })).join('')
+      || '<div class="empty-line">无匹配稿件</div>';
+  } else {
+    const tree = buildVaultTree(state.folders, filtered);
+    const out = [];
+    const renderNode = (node, depth) => {
+      const sortedFolders = Array.from(node.children.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+      for (const child of sortedFolders) {
+        const isOpen = !state.collapsedFolders.has(child.path);
+        const canDelete = child.totalCount === 0 && child.children.size === 0;
+        out.push(`
+          <div class="tree-folder ${isOpen ? 'open' : ''}" style="--depth:${depth}" data-folder="${esc(child.path)}" role="button" tabindex="0">
+            ${CHEV_SVG}
+            ${FOLDER_SVG}
+            <span class="tree-fname" title="${esc(child.path)}">${esc(child.name)}</span>
+            <span class="tree-count">${child.totalCount}</span>
+            <span class="tree-actions">
+              <button class="tree-act" data-folder-new="${esc(child.path)}" type="button" title="在此新建稿件">${ACT_ADD_SVG}</button>
+              <button class="tree-act" data-folder-rename="${esc(child.path)}" type="button" title="重命名文件夹">${ACT_EDIT_SVG}</button>
+              ${canDelete ? `<button class="tree-act" data-folder-del="${esc(child.path)}" type="button" title="删除空文件夹">${ACT_DEL_SVG}</button>` : ''}
+            </span>
+          </div>`);
+        if (isOpen) {
+          if (child.children.size === 0 && child.articles.length === 0) {
+            out.push(`<div class="tree-empty-folder" style="--depth:${depth}">空文件夹 · 可拖入稿件</div>`);
+          } else {
+            renderNode(child, depth + 1);
+          }
+        }
+      }
+      for (const a of node.articles) {
+        out.push(renderArticleRowHtml(a, depth, { showFolder: false }));
+      }
+    };
+    renderNode(tree, 0);
+    listEl.innerHTML = out.join('') || '<div class="empty-line">暂无稿件，点击右上角新建</div>';
+  }
+
+  // Bind folder toggle & actions
+  listEl.querySelectorAll('.tree-folder').forEach((row) => {
+    const folderPath = row.dataset.folder;
+    const toggle = () => {
+      if (state.collapsedFolders.has(folderPath)) state.collapsedFolders.delete(folderPath);
+      else state.collapsedFolders.add(folderPath);
+      saveCollapsedFolders();
+      renderSheetList();
+    };
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.tree-act')) return;
+      toggle();
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+    });
+    row.addEventListener('dragover', (e) => {
+      if (!state.draggingSlug) return;
+      e.preventDefault();
+      e.stopPropagation();
+      row.classList.add('drag-over');
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+    row.addEventListener('drop', (e) => {
+      if (!state.draggingSlug) return;
+      e.preventDefault();
+      e.stopPropagation();
+      row.classList.remove('drag-over');
+      const slug = state.draggingSlug;
+      state.draggingSlug = null;
+      moveArticleToFolder(slug, folderPath);
+    });
+  });
+
+  listEl.querySelectorAll('[data-folder-new]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      createArticle(btn.dataset.folderNew);
+    });
+  });
+  listEl.querySelectorAll('[data-folder-rename]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openFolderModal({ mode: 'rename', targetPath: btn.dataset.folderRename });
+    });
+  });
+  listEl.querySelectorAll('[data-folder-del]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteEmptyFolder(btn.dataset.folderDel);
+    });
+  });
+
+  // Bind article click & drag
+  listEl.querySelectorAll('[data-slug]').forEach((btn) => {
     btn.addEventListener('click', () => openArticle(btn.dataset.slug));
+    btn.addEventListener('dragstart', (e) => {
+      state.draggingSlug = btn.dataset.slug;
+      btn.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', btn.dataset.slug);
+      }
+    });
+    btn.addEventListener('dragend', () => {
+      state.draggingSlug = null;
+      btn.classList.remove('dragging');
+      listEl.classList.remove('drag-root-over');
+      listEl.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    });
   });
+
+  if ($('vaultNameText')) {
+    $('vaultNameText').textContent = state.vaultName || 'articles';
+    $('vaultName').title = state.vaultRoot || state.vaultName || 'articles';
+  }
+  if ($('btnChooseVault')) {
+    $('btnChooseVault').hidden = !isDesktopMode();
+  }
 }
 
 function renderRadar() {
@@ -627,6 +809,9 @@ async function loadArticles() {
   const resp = await fetch('/api/articles');
   const data = await resp.json();
   state.articles = data.articles || [];
+  state.folders = data.folders || [];
+  state.vaultName = data.vaultName || 'articles';
+  state.vaultRoot = data.root || '';
   renderSheetList();
   if (state.view === 'profile') renderProfile();
   if (!state.activeSlug && !state.isFixture && state.articles.length) {
@@ -791,10 +976,14 @@ function closeNewArticleModal() {
   $('newArticleMask').hidden = true;
 }
 
-function createArticle() {
+function createArticle(folder = '') {
+  const targetFolder = typeof folder === 'string' ? folder : '';
+  state.newArticleFolder = targetFolder;
   closePalette();
   closePublishModal();
   closeUpdateModal();
+  closeFolderModal();
+  $('newArticleFolderHint').textContent = targetFolder ? `位置：${targetFolder}/` : '位置：根目录';
   $('newArticleMask').hidden = false;
   $('newArticleInput').value = '';
   $('newArticleInput').focus();
@@ -807,21 +996,162 @@ async function submitNewArticle(e) {
     $('newArticleInput').focus();
     return;
   }
+  const folder = state.newArticleFolder || '';
   closeNewArticleModal();
   try {
     const resp = await fetch('/api/articles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, folder }),
     });
     if (!resp.ok) { showToast('新建失败'); return; }
     const data = await resp.json();
+    if (folder) {
+      state.collapsedFolders.delete(folder);
+      saveCollapsedFolders();
+    }
     await loadArticles();
     await openArticle(data.article.slug);
     switchView('write');
     showToast('已新建稿件');
   } catch {
     showToast('新建失败');
+  }
+}
+
+function closeFolderModal() {
+  if ($('folderModalMask')) $('folderModalMask').hidden = true;
+}
+
+function openFolderModal({ mode = 'create', parent = '', targetPath = '' } = {}) {
+  closePalette();
+  closeNewArticleModal();
+  closePublishModal();
+  closeUpdateModal();
+  state.folderModal = { mode, parent, targetPath };
+  const input = $('folderModalInput');
+  const hint = $('folderModalHint');
+  if (mode === 'rename') {
+    const currentName = targetPath.split('/').pop() || '';
+    input.value = currentName;
+    input.placeholder = '输入新的文件夹名称…';
+    hint.textContent = `重命名：${targetPath}`;
+  } else {
+    input.value = '';
+    input.placeholder = '输入文件夹名称（支持 栏目/子目录）…';
+    hint.textContent = parent ? `新建于：${parent}/` : '新建文件夹';
+  }
+  $('folderModalMask').hidden = false;
+  input.focus();
+  input.select();
+}
+
+async function submitFolderModal(e) {
+  e.preventDefault();
+  const raw = ($('folderModalInput').value || '').trim();
+  if (!raw) {
+    $('folderModalInput').focus();
+    return;
+  }
+  const { mode, parent, targetPath } = state.folderModal;
+  closeFolderModal();
+
+  try {
+    if (mode === 'rename') {
+      const affectsActive = state.activeSlug && (state.activeSlug === targetPath || state.activeSlug.startsWith(`${targetPath}/`));
+      if (affectsActive) {
+        await flushPendingSave();
+      }
+      const parentDir = targetPath.includes('/') ? targetPath.slice(0, targetPath.lastIndexOf('/')) : '';
+      const nextPath = parentDir ? `${parentDir}/${raw}` : raw;
+      const resp = await fetch('/api/folders', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: targetPath, to: nextPath }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) { showToast(data.error || '重命名失败'); return; }
+      const nextCollapsed = new Set();
+      for (const p of state.collapsedFolders) {
+        if (p === targetPath) nextCollapsed.add(nextPath);
+        else if (p.startsWith(`${targetPath}/`)) nextCollapsed.add(nextPath + p.slice(targetPath.length));
+        else nextCollapsed.add(p);
+      }
+      state.collapsedFolders = nextCollapsed;
+      saveCollapsedFolders();
+      if (affectsActive) {
+        state.activeSlug = nextPath + state.activeSlug.slice(targetPath.length);
+        if (liveEditor) {
+          liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
+        }
+        renderPreview();
+      }
+      await loadArticles();
+      showToast('已重命名文件夹');
+      return;
+    }
+
+    const resp = await fetch('/api/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(raw.includes('/') ? { path: parent ? `${parent}/${raw}` : raw } : { parent, name: raw }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { showToast(data.error || '新建文件夹失败'); return; }
+    await loadArticles();
+    showToast(`已新建文件夹「${data.folder?.name || raw}」`);
+  } catch {
+    showToast('文件夹操作失败');
+  }
+}
+
+async function deleteEmptyFolder(folderPath) {
+  try {
+    const resp = await fetch('/api/folders', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: folderPath }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { showToast(data.error || '无法删除文件夹'); return; }
+    state.collapsedFolders.delete(folderPath);
+    saveCollapsedFolders();
+    await loadArticles();
+    showToast('已删除空文件夹');
+  } catch {
+    showToast('删除失败');
+  }
+}
+
+async function moveArticleToFolder(slug, targetFolder) {
+  const art = state.articles.find((a) => a.slug === slug);
+  if (!art || (art.folder || '') === (targetFolder || '')) return;
+  try {
+    if (state.activeSlug === slug) {
+      await flushPendingSave();
+    }
+    const resp = await fetch('/api/articles/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug, targetFolder }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) { showToast(data.error || '移动失败'); return; }
+    if (targetFolder) {
+      state.collapsedFolders.delete(targetFolder);
+      saveCollapsedFolders();
+    }
+    if (state.activeSlug === slug && data.newSlug) {
+      state.activeSlug = data.newSlug;
+      if (liveEditor) {
+        liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
+      }
+      renderPreview();
+    }
+    await loadArticles();
+    showToast(targetFolder ? `已移至「${targetFolder}」` : '已移至根目录');
+  } catch {
+    showToast('移动失败');
   }
 }
 
@@ -850,7 +1180,8 @@ function buildCommands() {
     { label: '切换到：复盘 (c7s)', grp: '视图', key: '4', run: () => switchView('review') },
     { label: '切换到：插件', grp: '视图', key: '5', run: () => switchView('plugins') },
     { label: '切换到：我的', grp: '视图', key: '6', run: () => switchView('profile') },
-    { label: '新建稿件', grp: '操作', key: '', run: createArticle },
+    { label: '新建稿件', grp: '操作', key: '', run: () => createArticle('') },
+    { label: '新建文件夹', grp: '操作', key: '', run: () => openFolderModal({ mode: 'create', parent: '' }) },
     { label: '保存当前稿件', grp: '操作', key: 'Ctrl S', run: saveArticle },
     { label: '切换实时预览 / 源码模式', grp: '操作', key: 'Ctrl E', run: () => { switchView('write'); toggleEditorMode(); } },
     { label: '开关手机预览', grp: '操作', key: 'Ctrl P', run: () => { switchView('write'); togglePreview(); } },
@@ -892,6 +1223,7 @@ function runPalette(idx) {
 
 function openPalette() {
   closeNewArticleModal();
+  closeFolderModal();
   closePublishModal();
   closeUpdateModal();
   $('paletteMask').hidden = false;
@@ -1283,6 +1615,7 @@ async function openPublishModal() {
   state.publish.returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   closePalette();
   closeNewArticleModal();
+  closeFolderModal();
   closeUpdateModal();
   if (state.publish.syncing || state.publish.abortCtrl) {
     stopActivePublishSync();
@@ -1618,6 +1951,7 @@ async function openUpdateModal({ check = false } = {}) {
   }
   closePalette();
   closeNewArticleModal();
+  closeFolderModal();
   closePublishModal();
   state.update.open = true;
   $('updateMask').hidden = false;
@@ -1761,9 +2095,9 @@ async function uploadAndInsertImages(files, pos = null) {
         continue;
       }
       const data = await resp.json();
-      if (data?.url) {
+      if (data?.relativeUrl || data?.url) {
         const alt = cleanImageAlt(file.name);
-        insertedLines.push(`![${alt}](${data.url})`);
+        insertedLines.push(`![${alt}](${data.relativeUrl || data.url})`);
       } else {
         failed += 1;
       }
@@ -1813,7 +2147,27 @@ function bindEvents() {
   $('aiBtn').addEventListener('click', () => toggleAi());
   $('btnCloseAi').addEventListener('click', () => toggleAi(false));
 
-  $('btnNewArticle').addEventListener('click', createArticle);
+  $('btnNewFolder')?.addEventListener('click', () => openFolderModal({ mode: 'create', parent: '' }));
+  $('btnNewArticle').addEventListener('click', () => createArticle(''));
+  $('btnChooseVault')?.addEventListener('click', () => desktopBridge?.chooseWorkspace?.());
+  $('sheetList').addEventListener('dragover', (e) => {
+    if (!state.draggingSlug) return;
+    if (e.target.closest('.tree-folder')) return;
+    e.preventDefault();
+    $('sheetList').classList.add('drag-root-over');
+  });
+  $('sheetList').addEventListener('dragleave', (e) => {
+    if (e.target === $('sheetList')) $('sheetList').classList.remove('drag-root-over');
+  });
+  $('sheetList').addEventListener('drop', (e) => {
+    if (!state.draggingSlug) return;
+    if (e.target.closest('.tree-folder')) return;
+    e.preventDefault();
+    $('sheetList').classList.remove('drag-root-over');
+    const slug = state.draggingSlug;
+    state.draggingSlug = null;
+    moveArticleToFolder(slug, '');
+  });
   $('articleSearch').addEventListener('input', renderSheetList);
   $('btnToggleSheets').addEventListener('click', () => $('view-write').classList.toggle('collapsed'));
   liveEditor = createCodeMirrorEditor($('liveEditor'), {
@@ -1938,6 +2292,8 @@ function bindEvents() {
 
   $('newArticleMask').addEventListener('click', (e) => { if (e.target === $('newArticleMask')) closeNewArticleModal(); });
   $('newArticleForm').addEventListener('submit', submitNewArticle);
+  $('folderModalMask')?.addEventListener('click', (e) => { if (e.target === $('folderModalMask')) closeFolderModal(); });
+  $('folderModalForm')?.addEventListener('submit', submitFolderModal);
   $('paletteMask').addEventListener('click', (e) => { if (e.target === $('paletteMask')) closePalette(); });
   $('paletteInput').addEventListener('input', () => { state.paletteIdx = 0; renderPalette(); });
   $('paletteInput').addEventListener('keydown', (e) => {
@@ -1964,12 +2320,13 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if (!$('updateMask').hidden) closeUpdateModal();
       else if (!$('publishMask').hidden) closePublishModal();
+      else if (!$('folderModalMask').hidden) closeFolderModal();
       else if (!$('newArticleMask').hidden) closeNewArticleModal();
       else if (!$('paletteMask').hidden) closePalette();
       else if ($('aiDrawer').classList.contains('open')) toggleAi(false);
       return;
     }
-    const modalOpen = !$('updateMask').hidden || !$('publishMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
+    const modalOpen = !$('updateMask').hidden || !$('publishMask').hidden || !$('folderModalMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
     const active = document.activeElement;
     const tag = active?.tagName;
     if (!modalOpen && !mod && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA' && !active?.isContentEditable) {
