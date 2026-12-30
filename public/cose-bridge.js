@@ -261,20 +261,97 @@ export function createCoseBridge(win = globalThis.window) {
     });
   }
 
+  function getNativeCose() {
+    return (win && win.$cose && typeof win.$cose === 'object') ? win.$cose : null;
+  }
+
+  function hasNativeApi() {
+    const c = getNativeCose();
+    return Boolean(c && (typeof c.getPlatforms === 'function' || typeof c.addTask === 'function'));
+  }
+
   async function probe({ timeoutMs = 1200, signal } = {}) {
+    const native = getNativeCose();
+    if (native && typeof native.getPlatforms === 'function') {
+      try {
+        const platforms = await native.getPlatforms();
+        if (Array.isArray(platforms)) {
+          connected = true;
+          emitState();
+          return { connected: true, mode: 'native', platforms };
+        }
+      } catch {
+        /* fall through to postMessage probe */
+      }
+    }
     try {
       const res = await send('GET_PLATFORMS', {}, timeoutMs, { signal });
       if (res && Array.isArray(res.platforms)) {
         connected = true;
         emitState();
-        return { connected: true, platforms: res.platforms };
+        return { connected: true, mode: 'postMessage', platforms: res.platforms };
       }
     } catch {
       /* extension not present or site not yet granted */
     }
     connected = false;
     emitState();
-    return { connected: false, platforms: [] };
+    return { connected: false, mode: 'none', platforms: [] };
+  }
+
+  function detectAccountsProgressive({ onAccount, onComplete } = {}) {
+    const native = getNativeCose();
+    if (!native) return false;
+    if (typeof native.getAccountsProgressive === 'function') {
+      native.getAccountsProgressive(
+        (account, completed, total) => {
+          if (typeof onAccount === 'function') onAccount(account, completed, total);
+        },
+        () => {
+          if (typeof onComplete === 'function') onComplete();
+        },
+      );
+      return true;
+    }
+    if (typeof native.getAccounts === 'function') {
+      native.getAccounts((accounts) => {
+        if (Array.isArray(accounts) && typeof onAccount === 'function') {
+          accounts.forEach((acc, i) => onAccount(acc, i + 1, accounts.length));
+        }
+        if (typeof onComplete === 'function') onComplete();
+      });
+      return true;
+    }
+    return false;
+  }
+
+  async function clearPlatformSession(platformId, locale = 'zh-CN') {
+    const native = getNativeCose();
+    if (native && typeof native.clearPlatformSession === 'function') {
+      return native.clearPlatformSession(platformId, locale);
+    }
+    return { status: 'unsupported' };
+  }
+
+  async function getLogoutPlatforms() {
+    const native = getNativeCose();
+    if (native && typeof native.getLogoutPlatforms === 'function') {
+      try {
+        const res = await native.getLogoutPlatforms();
+        return Array.isArray(res) ? res : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  async function addTask(taskData, onProgress, onComplete) {
+    const native = getNativeCose();
+    if (!native || typeof native.addTask !== 'function') {
+      throw new Error('COSE 扩展未连接');
+    }
+    return native.addTask(taskData, onProgress, onComplete);
   }
 
   async function checkStatuses(platformIds, { timeoutMs = 15000, signal } = {}) {
@@ -398,7 +475,12 @@ export function createCoseBridge(win = globalThis.window) {
 
   return {
     isAvailable: () => connected,
+    hasNativeApi,
     probe,
+    detectAccountsProgressive,
+    clearPlatformSession,
+    getLogoutPlatforms,
+    addTask,
     checkStatuses,
     startSyncBatch,
     syncToPlatform,

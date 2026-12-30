@@ -81,6 +81,7 @@ import {
   VALID_PROTOCOL_FORMATS,
   VALID_STYLE_MODES,
   VALID_TABLE_MODES,
+  analyzeSanitizerDiff,
   checkProtocolConformance,
   compileForProtocol,
 } from '../public/protocol-compiler.js';
@@ -1542,6 +1543,206 @@ test('desktop/browser-core.mjs normalizes URLs safely, blocks loopback/schemes, 
   const launchpad = buildLaunchpadEntries(path.join(ROOT, 'protocols'));
   assert.equal(launchpad.length, 9, 'expected all 9 domestic platforms on browser launchpad');
   assert.ok(launchpad.some((p) => p.id === 'wechat' && p.publishUrl.startsWith('https://')));
+});
+
+test('compileForProtocol emits structured auto-corrections and analyzeSanitizerDiff detects stripped elements', () => {
+  const kitchenMd = fs.readFileSync(path.join(ROOT, 'fixtures', 'kitchen-sink.md'), 'utf8');
+  const kitchenManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'article.json'), 'utf8'));
+  const ast = parseMarkdownAst(kitchenMd);
+
+  const bjh = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', 'baijiahao.json'), 'utf8'));
+  const bjhCompiled = compileForProtocol(ast, bjh, {
+    slug: 'kitchen-sink',
+    manifest: kitchenManifest,
+    assetBaseUrl: '/api/fixture/asset',
+  });
+  const bjhRules = new Set((bjhCompiled.corrections || []).map((c) => c.rule));
+  assert.ok(bjhRules.has('dropLeadingH1'), 'expected dropLeadingH1 auto-correction');
+  assert.ok(bjhRules.has('stripSection'), 'expected stripSection auto-correction');
+  assert.ok(bjhRules.has('flattenFigure'), 'expected flattenFigure auto-correction');
+  assert.ok(bjhRules.has('linkPlain'), 'expected linkPlain auto-correction');
+  assert.ok(bjhRules.has('flattenTable'), 'expected flattenTable auto-correction');
+
+  const wechat = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', 'wechat.json'), 'utf8'));
+  const wcCompiled = compileForProtocol(ast, wechat, {
+    slug: 'kitchen-sink',
+    manifest: kitchenManifest,
+    assetBaseUrl: '/api/fixture/asset',
+  });
+  const wcRules = new Set((wcCompiled.corrections || []).map((c) => c.rule));
+  assert.ok(wcRules.has('inlineStyle'), 'expected inlineStyle auto-correction for WeChat');
+  assert.ok(wcRules.has('linkFootnote'), 'expected linkFootnote auto-correction for WeChat');
+
+  // Simulate a strict platform sanitizer stripping <section>, <figure>, <a>, <table>, <pre>, and inline styles
+  const expectedHtml = [
+    '<section style="font-size:15px;">',
+    '<h1 style="font-weight:700;">Title</h1>',
+    '<p style="margin:12px 0;">See <a href="https://example.com">link</a></p>',
+    '<figure><img src="https://example.com/a.png" /><figcaption>Cap</figcaption></figure>',
+    '<table><tr><th>A</th></tr><tr><td>1</td></tr></table>',
+    '<pre><code>const x = 1;</code></pre>',
+    '<blockquote><p>Quote</p></blockquote>',
+    '</section>',
+  ].join('\n');
+  const sanitizedHtml = '<p>Title</p><p>See link</p><p><img src="https://example.com/a.png" /></p><p>A 1</p><p>const x = 1;</p><blockquote><p>Quote</p></blockquote>';
+
+  const diff = analyzeSanitizerDiff(expectedHtml, sanitizedHtml, {
+    capabilities: {
+      dropLeadingH1: false,
+      allowSection: true,
+      allowFigure: true,
+      styleMode: 'inline-rich',
+      linkMode: 'keep',
+      tableMode: 'keep',
+      codeMode: 'pre',
+    },
+  });
+  assert.equal(diff.suggestedCapabilities.allowSection, false);
+  assert.equal(diff.suggestedCapabilities.allowFigure, false);
+  assert.equal(diff.suggestedCapabilities.styleMode, 'none');
+  assert.equal(diff.suggestedCapabilities.linkMode, 'footnote');
+  assert.equal(diff.suggestedCapabilities.tableMode, 'flatten');
+  assert.equal(diff.suggestedCapabilities.codeMode, 'plain');
+  assert.equal(diff.suggestedCapabilities.dropLeadingH1, true);
+  assert.ok(diff.summary.stripped >= 6, 'expected stripped elements to be counted');
+  assert.ok(diff.changedKeys.includes('allowSection'));
+  assert.ok(diff.changedKeys.includes('tableMode'));
+});
+
+test('built-in publish plugin manifest is valid and default', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugins', 'publish-native.json'), 'utf8'));
+  assert.equal(manifest.id, 'cde-publish-native');
+  assert.equal(manifest.slot, 'publish');
+  assert.equal(manifest.transport, 'local-http');
+  assert.equal(manifest.builtin, true);
+  assert.equal(manifest.default, true);
+});
+
+test('cose-bridge.js supports native window.$cose API, progressive detection, logout, addTask, and revocation', async () => {
+  const listeners = new Map();
+  let taskCalled = null;
+  let logoutCalled = null;
+  const fakeWin = {
+    location: { origin: 'http://127.0.0.1:8820' },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+    postMessage() {},
+    $cose: {
+      async getPlatforms() {
+        return [{ uid: 'wechat', type: 'wechat', title: '微信公众号', icon: 'https://mp.weixin.qq.com/favicon.ico' }];
+      },
+      async getLogoutPlatforms() {
+        return ['wechat'];
+      },
+      async clearPlatformSession(id, locale) {
+        logoutCalled = { id, locale };
+        return { status: 'cleared' };
+      },
+      getAccountsProgressive(onAccount, onComplete) {
+        onAccount({ uid: 'wechat', type: 'wechat', title: '微信公众号', displayName: 'Tester', loggedIn: true }, 1, 1);
+        onComplete();
+      },
+      addTask(data, onProgress, onComplete) {
+        taskCalled = data;
+        onProgress({ accounts: [{ uid: 'wechat', type: 'wechat', title: '微信公众号', status: 'done', editResp: { draftLink: 'https://mp.weixin.qq.com/draft/1' } }] });
+        onComplete();
+      },
+    },
+  };
+
+  const bridge = createCoseBridge(fakeWin);
+  assert.equal(bridge.hasNativeApi(), true);
+  assert.equal(bridge.isAvailable(), true);
+
+  const probe = await bridge.probe();
+  assert.equal(probe.connected, true);
+  assert.equal(probe.mode, 'native');
+  assert.equal(probe.platforms.length, 1);
+
+  const logoutList = await bridge.getLogoutPlatforms();
+  assert.deepEqual(logoutList, ['wechat']);
+
+  const detected = [];
+  let completed = false;
+  const started = bridge.detectAccountsProgressive({
+    onAccount(acc) { detected.push(acc); },
+    onComplete() { completed = true; },
+  });
+  assert.equal(started, true);
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].displayName, 'Tester');
+  assert.equal(completed, true);
+
+  const progress = [];
+  let taskDone = false;
+  await bridge.addTask(
+    { post: { title: 'T', content: '<p>Hi</p>', markdown: 'Hi', thumb: '', desc: 'Hi' }, accounts: detected },
+    (st) => progress.push(st),
+    () => { taskDone = true; },
+  );
+  assert.equal(taskCalled.post.title, 'T');
+  assert.equal(progress.length, 1);
+  assert.equal(taskDone, true);
+
+  const logoutRes = await bridge.clearPlatformSession('wechat', 'zh-CN');
+  assert.equal(logoutRes.status, 'cleared');
+  assert.deepEqual(logoutCalled, { id: 'wechat', locale: 'zh-CN' });
+
+  // Revocation event must flip isAvailable() to false even though win.$cose still exists
+  listeners.get('cose-access-revoked')?.();
+  assert.equal(bridge.isAvailable(), false);
+  bridge.destroy();
+});
+
+test('server.mjs PUT /api/protocols/:id enforces JSON object validation, enum allowlists, and path safety', async () => {
+  const srv = net.createServer();
+  const port = await new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+
+  const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
+    env: { ...process.env, CDE_HOST: '127.0.0.1', CDE_PORT: String(port) },
+    stdio: 'ignore',
+  });
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch(`${base}/api/health`);
+        if (r.ok) { ready = true; break; }
+      } catch { /* wait */ }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(ready, 'server failed to start');
+
+    const rTraversal = await fetch(`${base}/api/protocols/..%2Fpackage`, { method: 'PUT', body: '{}' });
+    assert.equal(rTraversal.status, 404);
+
+    const rMissing = await fetch(`${base}/api/protocols/nonexistent_plat`, { method: 'PUT', body: '{}' });
+    assert.equal(rMissing.status, 404);
+
+    const rNull = await fetch(`${base}/api/protocols/wechat`, { method: 'PUT', body: 'null' });
+    assert.equal(rNull.status, 400);
+
+    const rArr = await fetch(`${base}/api/protocols/wechat`, { method: 'PUT', body: '[]' });
+    assert.equal(rArr.status, 400);
+
+    const rBadJson = await fetch(`${base}/api/protocols/wechat`, { method: 'PUT', body: '{bad' });
+    assert.equal(rBadJson.status, 400);
+
+    const rBadEnum = await fetch(`${base}/api/protocols/wechat`, {
+      method: 'PUT',
+      body: JSON.stringify({ capabilities: { styleMode: 'invalid-mode' } }),
+    });
+    assert.equal(rBadEnum.status, 400);
+  } finally {
+    child.kill();
+  }
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {

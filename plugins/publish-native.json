@@ -1,0 +1,12 @@
+{
+  "id": "cde-publish-native",
+  "name": "CDE 内置多平台发布引擎",
+  "slot": "publish",
+  "transport": "local-http",
+  "builtin": true,
+  "default": true,
+  "description": "Built-in declarative protocol compiler, auto-correction pre-flight checker, sanitizer diff calibrator, and Electron native multi-platform publisher (zero external extension required).",
+  "hooks": {
+    "after_draft": ["compile_protocols", "publish_native"]
+  }
+}
