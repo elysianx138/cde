@@ -41,7 +41,7 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'codex',
     name: 'Codex CLI',
     cmd: 'codex',
-    args: ['exec', '--full-auto', '-'],
+    args: ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-'],
     modelFlag: '-m',
     loginHint: 'codex login',
     installHint: 'npm i -g @openai/codex',
@@ -197,10 +197,10 @@ export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '') {
   const effort = sanitizeEffort(rawEffort);
 
   if (spec?.id === 'codex') {
-    // `codex exec -m <model> -c model_reasoning_effort="<effort>" -`
+    // `codex exec --skip-git-repo-check -s workspace-write -m <model> -c model_reasoning_effort=<effort> -`
     const extra = [];
     if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
-    if (effort) extra.push('-c', `model_reasoning_effort="${effort}"`);
+    if (effort) extra.push('-c', `model_reasoning_effort=${effort}`);
     if (!extra.length) return base;
     const dashIdx = base.lastIndexOf('-');
     if (dashIdx >= 0) {

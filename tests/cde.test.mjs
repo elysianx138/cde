@@ -1421,7 +1421,7 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
     const geminiSpec = AGENT_CATALOG.find((a) => a.id === 'gemini');
     assert.ok(agySpec, 'Antigravity (agy) must be in AGENT_CATALOG');
     assert.deepEqual(buildAgentSpawnArgs(agySpec, 'gemini-helium-medium'), ['-p', '--output-format', 'text', '--mode', 'accept-edits', '--model', 'gemini-helium-medium']);
-    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-6.3-astra', 'high'), ['exec', '--full-auto', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="high"', '-']);
+    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-6.3-astra', 'high'), ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=high', '-']);
     assert.deepEqual(buildAgentSpawnArgs(geminiSpec, 'gemini-2.5-pro'), ['-m', 'gemini-2.5-pro', '-y', '-p', '']);
     assert.deepEqual(buildAgentSpawnArgs(agySpec, '--bad'), ['-p', '--output-format', 'text', '--mode', 'accept-edits']);
     const unknownModels = await listAgentModels('unknown');
