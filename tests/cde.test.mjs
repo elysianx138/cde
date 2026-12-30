@@ -176,6 +176,8 @@ test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'protocol-compiler.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'cose-bridge.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'live-editor.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'vendor', 'cm6-editor.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'editor-bundle', 'src', 'index.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher-core.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'publisher.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'splash.mjs')]);
@@ -983,6 +985,13 @@ test('desktop/updater-core.mjs validates SemVer, GitHub download allowlist, SHA-
   assert.equal(evDraft.hasUpdate, false, 'draft release must be ignored');
   const evPre = evaluateRelease({ ...releaseJson, prerelease: true }, '0.2.0', { platform: 'win32' });
   assert.equal(evPre.hasUpdate, false, 'prerelease must be ignored');
+});
+
+test('public/vendor/cm6-editor.js bundles CodeMirror 6 cleanly as self-contained ESM', async () => {
+  const bundlePath = path.join(ROOT, 'public', 'vendor', 'cm6-editor.js');
+  assert.ok(fs.existsSync(bundlePath), 'cm6-editor.js bundle must exist');
+  const mod = await import('../public/vendor/cm6-editor.js');
+  assert.equal(typeof mod.createCodeMirrorEditor, 'function', 'bundle must export createCodeMirrorEditor');
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {

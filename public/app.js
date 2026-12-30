@@ -1,5 +1,5 @@
 import { buildCosePayload, createCoseBridge, safeExternalUrl, safePublicThumb } from './cose-bridge.js';
-import { createLiveEditor } from './live-editor.js';
+import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
 import { parseMarkdownAst } from './publish.js';
 
@@ -658,16 +658,13 @@ let liveEditor = null;
 
 function applyEditorMode({ focus = false } = {}) {
   const isLive = state.editorMode === 'live';
-  $('liveEditor').hidden = !isLive;
-  $('sourceEditor').hidden = isLive;
+  $('liveEditor').hidden = false;
+  $('sourceEditor').hidden = true;
   $('btnEditorMode').classList.toggle('on', isLive);
   $('editorModeLabel').textContent = isLive ? '实时' : '源码';
-  if (isLive && liveEditor) {
-    liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: state.assetBaseUrl });
-    if (focus) liveEditor.focusFirst();
-  } else {
-    syncEditorHighlight();
-    if (focus) $('editor').focus();
+  if (liveEditor) {
+    liveEditor.setMode(state.editorMode);
+    if (focus) liveEditor.focus();
   }
 }
 
@@ -1690,7 +1687,8 @@ function bindEvents() {
   $('btnNewArticle').addEventListener('click', createArticle);
   $('articleSearch').addEventListener('input', renderSheetList);
   $('btnToggleSheets').addEventListener('click', () => $('view-write').classList.toggle('collapsed'));
-  liveEditor = createLiveEditor($('liveEditor'), {
+  liveEditor = createCodeMirrorEditor($('liveEditor'), {
+    initialMode: state.editorMode,
     onChange(nextMd) {
       $('editor').value = nextMd;
       renderPreview();
@@ -1723,8 +1721,7 @@ function bindEvents() {
     }
     if (e.target === $('mdScroll') || e.target === $('liveEditor')) {
       e.preventDefault();
-      if (state.editorMode === 'live') liveEditor?.focusEnd();
-      else $('editor').focus();
+      liveEditor?.focusEnd();
     }
   });
   $('titleInput').addEventListener('input', () => { renderPreview(); updateStatusBar(); scheduleSave(); });
@@ -1808,7 +1805,13 @@ function bindEvents() {
     if (mod && !e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveArticle(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); switchView('write'); toggleEditorMode(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); switchView('write'); togglePreview(); return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); $('view-write').classList.toggle('collapsed'); return; }
+    if (mod && e.key.toLowerCase() === 'b') {
+      if (e.shiftKey || !liveEditor?.hasFocus()) {
+        e.preventDefault();
+        $('view-write').classList.toggle('collapsed');
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (!$('updateMask').hidden) closeUpdateModal();
       else if (!$('publishMask').hidden) closePublishModal();
@@ -1818,8 +1821,9 @@ function bindEvents() {
       return;
     }
     const modalOpen = !$('updateMask').hidden || !$('publishMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
-    const tag = document.activeElement?.tagName;
-    if (!modalOpen && !mod && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+    const active = document.activeElement;
+    const tag = active?.tagName;
+    if (!modalOpen && !mod && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA' && !active?.isContentEditable) {
       const idx = Number(e.key) - 1;
       if (idx >= 0 && idx < VIEWS.length) switchView(VIEWS[idx]);
     }
