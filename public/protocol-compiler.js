@@ -108,11 +108,11 @@ function renderInlineHtml(nodes, caps, footnotes, forClipboard) {
           : `<code>${esc(n.value)}</code>`;
       case 'bold':
         return rich
-          ? `<strong style="font-weight:600;color:${t.heading};">${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</strong>`
+          ? `<strong style="font-weight:700;color:${t.heading};">${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</strong>`
           : `<strong>${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</strong>`;
       case 'italic':
         return rich
-          ? `<em style="font-style:italic;">${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</em>`
+          ? `<em style="font-style:italic;padding-right:0.14em;">${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</em>`
           : `<em>${renderInlineHtml(n.children, caps, footnotes, forClipboard)}</em>`;
       case 'strike':
         return rich

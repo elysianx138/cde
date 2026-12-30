@@ -16,7 +16,7 @@
   --good: #1f9d4c;
   --warn: #c76a00;
   --crit: #d70015;
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Sans GB", "PingFang SC", sans-serif;
   --mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 }
 
@@ -474,7 +474,21 @@ kbd {
   color: #2c2c2e;
   word-break: break-word;
 }
-.lp-p strong { font-weight: 650; color: var(--t1); }
+.lp-p strong,
+.lp-quote strong,
+.lp-list strong,
+.phone-frame strong {
+  font-weight: 700;
+  color: var(--t1);
+  vertical-align: baseline;
+}
+.lp-p em,
+.lp-quote em,
+.lp-list em,
+.phone-frame em {
+  font-style: italic;
+  padding-right: 0.14em;
+}
 .lp-p del { color: var(--t3); }
 .lp-icode {
   font-family: var(--mono);

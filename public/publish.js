@@ -18,7 +18,7 @@ export const DEFAULT_STYLE = {
   border: 'rgba(0, 0, 0, 0.1)',
   codeBg: '#f5f5f7',
   codeText: '#1d1d1f',
-  font: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
+  font: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Hiragino Sans GB', 'PingFang SC', sans-serif",
   fontSize: 15,
   lineHeight: 1.82,
   radius: 8,
@@ -320,9 +320,9 @@ function renderInlineWechat(nodes, t, forClipboard = false) {
       case 'code':
         return `<code style="font-family:Menlo,Consolas,monospace;font-size:0.9em;padding:2px 5px;border-radius:4px;background:${t.codeBg};color:${t.accent};">${esc(n.value)}</code>`;
       case 'bold':
-        return `<strong style="font-weight:600;color:${t.heading};">${renderInlineWechat(n.children, t, forClipboard)}</strong>`;
+        return `<strong style="font-weight:700;color:${t.heading};">${renderInlineWechat(n.children, t, forClipboard)}</strong>`;
       case 'italic':
-        return `<em style="font-style:italic;">${renderInlineWechat(n.children, t, forClipboard)}</em>`;
+        return `<em style="font-style:italic;padding-right:0.14em;">${renderInlineWechat(n.children, t, forClipboard)}</em>`;
       case 'strike':
         return `<del style="text-decoration:line-through;color:${t.muted};">${renderInlineWechat(n.children, t, forClipboard)}</del>`;
       case 'link': {
