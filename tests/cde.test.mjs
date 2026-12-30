@@ -81,6 +81,7 @@ import {
   VALID_PROTOCOL_FORMATS,
   VALID_STYLE_MODES,
   VALID_TABLE_MODES,
+  analyzeSanitizerDiff,
   checkProtocolConformance,
   compileForProtocol,
 } from '../public/protocol-compiler.js';
@@ -1513,6 +1514,79 @@ test('desktop/browser-core.mjs normalizes URLs safely, blocks loopback/schemes, 
   const launchpad = buildLaunchpadEntries(path.join(ROOT, 'protocols'));
   assert.equal(launchpad.length, 9, 'expected all 9 domestic platforms on browser launchpad');
   assert.ok(launchpad.some((p) => p.id === 'wechat' && p.publishUrl.startsWith('https://')));
+});
+
+test('compileForProtocol emits structured auto-corrections and analyzeSanitizerDiff detects stripped elements', () => {
+  const kitchenMd = fs.readFileSync(path.join(ROOT, 'fixtures', 'kitchen-sink.md'), 'utf8');
+  const kitchenManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'article.json'), 'utf8'));
+  const ast = parseMarkdownAst(kitchenMd);
+
+  const bjh = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', 'baijiahao.json'), 'utf8'));
+  const bjhCompiled = compileForProtocol(ast, bjh, {
+    slug: 'kitchen-sink',
+    manifest: kitchenManifest,
+    assetBaseUrl: '/api/fixture/asset',
+  });
+  const bjhRules = new Set((bjhCompiled.corrections || []).map((c) => c.rule));
+  assert.ok(bjhRules.has('dropLeadingH1'), 'expected dropLeadingH1 auto-correction');
+  assert.ok(bjhRules.has('stripSection'), 'expected stripSection auto-correction');
+  assert.ok(bjhRules.has('flattenFigure'), 'expected flattenFigure auto-correction');
+  assert.ok(bjhRules.has('linkPlain'), 'expected linkPlain auto-correction');
+  assert.ok(bjhRules.has('flattenTable'), 'expected flattenTable auto-correction');
+
+  const wechat = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', 'wechat.json'), 'utf8'));
+  const wcCompiled = compileForProtocol(ast, wechat, {
+    slug: 'kitchen-sink',
+    manifest: kitchenManifest,
+    assetBaseUrl: '/api/fixture/asset',
+  });
+  const wcRules = new Set((wcCompiled.corrections || []).map((c) => c.rule));
+  assert.ok(wcRules.has('inlineStyle'), 'expected inlineStyle auto-correction for WeChat');
+  assert.ok(wcRules.has('linkFootnote'), 'expected linkFootnote auto-correction for WeChat');
+
+  // Simulate a strict platform sanitizer stripping <section>, <figure>, <a>, <table>, <pre>, and inline styles
+  const expectedHtml = [
+    '<section style="font-size:15px;">',
+    '<h1 style="font-weight:700;">Title</h1>',
+    '<p style="margin:12px 0;">See <a href="https://example.com">link</a></p>',
+    '<figure><img src="https://example.com/a.png" /><figcaption>Cap</figcaption></figure>',
+    '<table><tr><th>A</th></tr><tr><td>1</td></tr></table>',
+    '<pre><code>const x = 1;</code></pre>',
+    '<blockquote><p>Quote</p></blockquote>',
+    '</section>',
+  ].join('\n');
+  const sanitizedHtml = '<p>Title</p><p>See link</p><p><img src="https://example.com/a.png" /></p><p>A 1</p><p>const x = 1;</p><blockquote><p>Quote</p></blockquote>';
+
+  const diff = analyzeSanitizerDiff(expectedHtml, sanitizedHtml, {
+    capabilities: {
+      dropLeadingH1: false,
+      allowSection: true,
+      allowFigure: true,
+      styleMode: 'inline-rich',
+      linkMode: 'keep',
+      tableMode: 'keep',
+      codeMode: 'pre',
+    },
+  });
+  assert.equal(diff.suggestedCapabilities.allowSection, false);
+  assert.equal(diff.suggestedCapabilities.allowFigure, false);
+  assert.equal(diff.suggestedCapabilities.styleMode, 'none');
+  assert.equal(diff.suggestedCapabilities.linkMode, 'footnote');
+  assert.equal(diff.suggestedCapabilities.tableMode, 'flatten');
+  assert.equal(diff.suggestedCapabilities.codeMode, 'plain');
+  assert.equal(diff.suggestedCapabilities.dropLeadingH1, true);
+  assert.ok(diff.summary.stripped >= 6, 'expected stripped elements to be counted');
+  assert.ok(diff.changedKeys.includes('allowSection'));
+  assert.ok(diff.changedKeys.includes('tableMode'));
+});
+
+test('built-in publish plugin manifest is valid and default', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugins', 'publish-native.json'), 'utf8'));
+  assert.equal(manifest.id, 'cde-publish-native');
+  assert.equal(manifest.slot, 'publish');
+  assert.equal(manifest.transport, 'local-http');
+  assert.equal(manifest.builtin, true);
+  assert.equal(manifest.default, true);
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {

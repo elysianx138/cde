@@ -433,6 +433,159 @@ export function formatProtocolSummary(protocol) {
   return `${protocol.name} · ${tags.join(' · ')}`;
 }
 
+function countAstLinks(blocks) {
+  let count = 0;
+  const walkInline = (nodes) => {
+    for (const n of nodes || []) {
+      if (n.type === 'link' && sanitizeUrl(n.url)) count += 1;
+      else if (n.children) walkInline(n.children);
+    }
+  };
+  for (const b of blocks || []) {
+    if (b.children) walkInline(b.children);
+    if (b.type === 'blockquote' && b.text) {
+      for (const line of b.text.split('\n')) walkInline(parseInline(line));
+    }
+    if (b.type === 'list' && Array.isArray(b.items)) {
+      for (const it of b.items) walkInline(it);
+    }
+    if (b.type === 'table') {
+      for (const h of b.headers || []) walkInline(h);
+      for (const row of b.rows || []) {
+        for (const c of row || []) walkInline(c);
+      }
+    }
+  }
+  return count;
+}
+
+function countAstImages(blocks) {
+  let count = 0;
+  const walkInline = (nodes) => {
+    for (const n of nodes || []) {
+      if (n.type === 'image') count += 1;
+      else if (n.children) walkInline(n.children);
+    }
+  };
+  for (const b of blocks || []) {
+    if (b.type === 'image' || b.type === 'image_placeholder') count += 1;
+    else if (b.children) walkInline(b.children);
+  }
+  return count;
+}
+
+function collectAutoCorrections(ast, lowered, protocol, extra = {}) {
+  const caps = protocol?.capabilities || {};
+  const corrections = [];
+  const droppedH1 = Boolean(caps.dropLeadingH1) && (ast?.length || 0) > (lowered?.length || 0);
+  if (droppedH1) {
+    corrections.push({
+      rule: 'dropLeadingH1',
+      label: '去重正文首行标题',
+      count: 1,
+      detail: '平台提供独立标题框，已移除正文首行 H1 避免标题重复',
+    });
+  }
+
+  const linkCount = countAstLinks(lowered);
+  const tableCount = (lowered || []).filter((b) => b.type === 'table').length;
+  const codeCount = (lowered || []).filter((b) => b.type === 'code').length;
+  const imageCount = countAstImages(lowered);
+  const localImages = extra.localImages || 0;
+
+  if (protocol?.format === 'html') {
+    if (caps.styleMode === 'inline-rich') {
+      corrections.push({
+        rule: 'inlineStyle',
+        label: '全内联样式固化',
+        count: 1,
+        detail: '已将字号、行高与色值写入每个标签内联 style，防止平台剥离 <style>',
+      });
+    }
+    if (!caps.allowSection) {
+      corrections.push({
+        rule: 'stripSection',
+        label: '扁平化外层容器',
+        count: 1,
+        detail: '已剥离 <section> 外壳，避免目标编辑器吞掉段落间距',
+      });
+    }
+    if (!caps.allowFigure && imageCount > 0) {
+      corrections.push({
+        rule: 'flattenFigure',
+        label: '图片与图注降级为独立段落',
+        count: imageCount,
+        detail: '已将 <figure>/<figcaption> 转为安全 <p><img> 与居中图注段落',
+      });
+    }
+  }
+
+  if (linkCount > 0) {
+    if (caps.linkMode === 'footnote') {
+      corrections.push({
+        rule: 'linkFootnote',
+        label: '外链自动转文末脚注',
+        count: linkCount,
+        detail: `已将 ${linkCount} 处外部链接编号并汇总到文末参考链接，防止平台直接清洗失效`,
+      });
+    } else if (caps.linkMode === 'plain') {
+      corrections.push({
+        rule: 'linkPlain',
+        label: '外链净化为纯文本',
+        count: linkCount,
+        detail: `平台限制出站超链接，已将 ${linkCount} 处链接保留可读文本并移除 <a> 标签`,
+      });
+    }
+  }
+
+  if (tableCount > 0 && caps.tableMode === 'flatten') {
+    corrections.push({
+      rule: 'flattenTable',
+      label: '表格展平为安全列表',
+      count: tableCount,
+      detail: `已将 ${tableCount} 个表格按「列头：内容」展平，防止富文本编辑器错位或丢失列`,
+    });
+  }
+
+  if (codeCount > 0 && caps.codeMode === 'plain') {
+    corrections.push({
+      rule: 'plainCode',
+      label: '代码块降级为纯文本段落',
+      count: codeCount,
+      detail: `已将 ${codeCount} 段代码转为保留换行的纯文本段落，防止 <pre> 被洗乱`,
+    });
+  }
+
+  if (protocol?.format === 'cards' && Array.isArray(extra.cards)) {
+    corrections.push({
+      rule: 'splitCards',
+      label: '3:4 图文卡片自动分页',
+      count: extra.cards.length,
+      detail: `已按单卡 ${caps.maxCardChars || 210} 字上限切分为 ${extra.cards.length} 张卡片`,
+    });
+  }
+
+  if (protocol?.format === 'thread' && Array.isArray(extra.posts)) {
+    corrections.push({
+      rule: 'splitThread',
+      label: 'Thread 加权字数自动切分',
+      count: extra.posts.length,
+      detail: `已按 ${caps.maxWeightedChars || 280} 加权字符上限切分为 ${extra.posts.length} 条串文`,
+    });
+  }
+
+  if (localImages > 0) {
+    corrections.push({
+      rule: 'localImages',
+      label: '本地配图防失效保护',
+      count: localImages,
+      detail: `含 ${localImages} 张本地图片：剪贴板复制已生成上传占位，桌面内置引擎将逐张自动上传`,
+    });
+  }
+
+  return corrections;
+}
+
 /* Main entry: compile canonical AST for any declarative protocol */
 export function compileForProtocol(ast, protocol, opts = {}) {
   const proto = protocol || { id: 'wechat', name: '微信公众号', format: 'html', capabilities: {} };
@@ -449,6 +602,7 @@ export function compileForProtocol(ast, protocol, opts = {}) {
       copyHtml: null,
       copyText: renderXhsText(cards),
       localImages,
+      corrections: collectAutoCorrections(ast, lowered, proto, { localImages, cards }),
       summary: formatProtocolSummary(proto),
     };
   }
@@ -462,6 +616,7 @@ export function compileForProtocol(ast, protocol, opts = {}) {
       copyHtml: null,
       copyText: renderXThreadText(posts),
       localImages,
+      corrections: collectAutoCorrections(ast, lowered, proto, { localImages, posts }),
       summary: formatProtocolSummary(proto),
     };
   }
@@ -478,6 +633,7 @@ export function compileForProtocol(ast, protocol, opts = {}) {
       copyHtml: null,
       copyText: mdText,
       localImages,
+      corrections: collectAutoCorrections(ast, lowered, proto, { localImages }),
       summary: formatProtocolSummary(proto),
     };
   }
@@ -491,7 +647,130 @@ export function compileForProtocol(ast, protocol, opts = {}) {
     copyText: astToPlainText(lowered),
     footnotes: clipRes.footnotes,
     localImages,
+    corrections: collectAutoCorrections(ast, lowered, proto, { localImages }),
     summary: formatProtocolSummary(proto),
+  };
+}
+
+function countTagMatches(html, re) {
+  const m = String(html || '').match(re);
+  return m ? m.length : 0;
+}
+
+/**
+ * Compare expected Acid Test HTML against HTML pasted back from a platform editor
+ * after the platform's sanitizer ("洗稿") has run. Detects stripped/degraded tags
+ * and styles, and derives concrete protocol capability updates.
+ */
+export function analyzeSanitizerDiff(expectedHtml, pastedHtml, currentProtocol = null) {
+  const exp = String(expectedHtml || '');
+  const got = String(pastedHtml || '');
+  const caps = { ...(currentProtocol?.capabilities || {}) };
+
+  const probes = [];
+  const suggestedCapabilities = {};
+  const suggestedQuirks = [];
+
+  const addProbe = (key, label, expectedCount, actualCount, onStripped) => {
+    if (expectedCount === 0) {
+      probes.push({ key, label, expectedCount, actualCount, status: 'na', note: '基准稿未包含此元素' });
+      return;
+    }
+    if (actualCount >= expectedCount) {
+      probes.push({ key, label, expectedCount, actualCount, status: 'preserved', note: '平台完整保留' });
+      return;
+    }
+    if (actualCount === 0) {
+      const note = onStripped ? onStripped('stripped') : '已被平台剥离';
+      probes.push({ key, label, expectedCount, actualCount, status: 'stripped', note });
+      return;
+    }
+    const note = onStripped ? onStripped('degraded') : `部分保留（${actualCount}/${expectedCount}）`;
+    probes.push({ key, label, expectedCount, actualCount, status: 'degraded', note });
+  };
+
+  // 1. <section>
+  addProbe('section', '<section> 容器外壳', countTagMatches(exp, /<section\b/gi), countTagMatches(got, /<section\b/gi), () => {
+    suggestedCapabilities.allowSection = false;
+    suggestedQuirks.push('平台剥离 <section> 外壳，建议开启扁平化容器');
+    return '平台剥离了 <section>，建议设 allowSection = false';
+  });
+
+  // 2. <figure> / <figcaption>
+  addProbe('figure', '<figure> 图注容器', countTagMatches(exp, /<(?:figure|figcaption)\b/gi), countTagMatches(got, /<(?:figure|figcaption)\b/gi), () => {
+    suggestedCapabilities.allowFigure = false;
+    suggestedQuirks.push('平台不支持 <figure>/<figcaption>，图注需降级为独立居中段落');
+    return '平台剥离了 <figure>/图注，建议设 allowFigure = false';
+  });
+
+  // 3. Inline style attributes
+  const expStyles = countTagMatches(exp, /\bstyle\s*=\s*["'][^"']+["']/gi);
+  const gotStyles = countTagMatches(got, /\bstyle\s*=\s*["'][^"']+["']/gi);
+  if (expStyles > 0) {
+    if (gotStyles === 0) {
+      suggestedCapabilities.styleMode = 'none';
+      suggestedQuirks.push('平台清洗了全部内联 style，仅保留语义标签');
+      probes.push({ key: 'inlineStyle', label: '内联 style 样式', expectedCount: expStyles, actualCount: 0, status: 'stripped', note: '内联样式被全部清空，建议设 styleMode = none' });
+    } else if (gotStyles < Math.ceil(expStyles * 0.45)) {
+      suggestedCapabilities.styleMode = 'minimal';
+      suggestedQuirks.push('平台仅保留少量基础内联样式，建议使用 minimal 模式');
+      probes.push({ key: 'inlineStyle', label: '内联 style 样式', expectedCount: expStyles, actualCount: gotStyles, status: 'degraded', note: `内联样式大幅缩减（${gotStyles}/${expStyles}），建议设 styleMode = minimal` });
+    } else {
+      probes.push({ key: 'inlineStyle', label: '内联 style 样式', expectedCount: expStyles, actualCount: gotStyles, status: 'preserved', note: `保留度良好（${gotStyles}/${expStyles}）` });
+    }
+  }
+
+  // 4. External <a> links
+  const expLinks = countTagMatches(exp, /<a\b[^>]*\bhref\s*=\s*["']https?:\/\//gi);
+  const gotLinks = countTagMatches(got, /<a\b[^>]*\bhref\s*=\s*["']https?:\/\//gi);
+  addProbe('links', '外部 <a> 超链接', expLinks, gotLinks, (kind) => {
+    const nextMode = caps.linkMode === 'plain' ? 'plain' : 'footnote';
+    suggestedCapabilities.linkMode = nextMode;
+    suggestedQuirks.push('平台剥离或限制外部超链接，建议外链转文末脚注或纯文本');
+    return kind === 'stripped'
+      ? `外链被完全移除，建议设 linkMode = ${nextMode}`
+      : `部分外链被清洗，建议设 linkMode = ${nextMode}`;
+  });
+
+  // 5. <table>
+  addProbe('table', '<table> 表格结构', countTagMatches(exp, /<table\b/gi), countTagMatches(got, /<table\b/gi), () => {
+    suggestedCapabilities.tableMode = 'flatten';
+    suggestedQuirks.push('平台不支持或破坏 <table>，建议自动展平为文本行');
+    return '表格被平台破坏或移除，建议设 tableMode = flatten';
+  });
+
+  // 6. <pre> code blocks
+  addProbe('code', '<pre> 代码块', countTagMatches(exp, /<pre\b/gi), countTagMatches(got, /<pre\b/gi), () => {
+    suggestedCapabilities.codeMode = 'plain';
+    suggestedQuirks.push('平台剥离 <pre> 代码块，建议降级为纯文本段落');
+    return '代码块被剥离，建议设 codeMode = plain';
+  });
+
+  // 7. <h1> heading
+  addProbe('heading1', '<h1> 一级标题', countTagMatches(exp, /<h1\b/gi), countTagMatches(got, /<h1\b/gi), () => {
+    suggestedCapabilities.dropLeadingH1 = true;
+    return '正文 <h1> 被降级或移除，建议开启 dropLeadingH1';
+  });
+
+  // 8. <blockquote>
+  addProbe('blockquote', '<blockquote> 引用块', countTagMatches(exp, /<blockquote\b/gi), countTagMatches(got, /<blockquote\b/gi), () => {
+    suggestedQuirks.push('平台剥离或改写了 <blockquote> 引用块');
+    return '引用块被平台改写或移除';
+  });
+
+  const changedKeys = Object.keys(suggestedCapabilities).filter((k) => caps[k] !== suggestedCapabilities[k]);
+  const summary = {
+    preserved: probes.filter((p) => p.status === 'preserved').length,
+    stripped: probes.filter((p) => p.status === 'stripped').length,
+    degraded: probes.filter((p) => p.status === 'degraded').length,
+  };
+
+  return {
+    probes,
+    suggestedCapabilities,
+    suggestedQuirks,
+    changedKeys,
+    summary,
   };
 }
 

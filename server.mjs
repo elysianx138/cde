@@ -11,6 +11,12 @@ import {
   serializeFrontmatter,
 } from './public/frontmatter.js';
 import {
+  VALID_CODE_MODES,
+  VALID_LINK_MODES,
+  VALID_STYLE_MODES,
+  VALID_TABLE_MODES,
+} from './public/protocol-compiler.js';
+import {
   buildCreatorPrompt,
   classifyAgentError,
   discoverLocalAgents,
@@ -242,7 +248,7 @@ async function loadPlugins() {
         const found = await probeBinary(plugin.cli.command);
         online = found;
         status = found ? 'ready' : 'not-found';
-      } else if (plugin.transport === 'filesystem') {
+      } else if (plugin.transport === 'filesystem' || (plugin.transport === 'local-http' && plugin.builtin)) {
         online = true;
         status = 'ready';
       } else if (plugin.transport === 'mcp' && plugin.mcp?.command) {
@@ -991,6 +997,64 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/protocols') {
       return sendJson(res, 200, { protocols: loadProtocols() });
+    }
+
+    const protoUpdateMatch = req.method === 'PUT' && pathname.match(/^\/api\/protocols\/([a-z0-9_-]{1,32})$/i);
+    if (protoUpdateMatch) {
+      const protoId = protoUpdateMatch[1].toLowerCase();
+      const targetFile = safeJoin(PROTOCOLS_DIR, `${protoId}.json`);
+      if (!targetFile || !fs.existsSync(targetFile)) {
+        return sendJson(res, 404, { error: 'Protocol not found' });
+      }
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON payload' });
+      }
+      let existing;
+      try {
+        existing = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+      } catch {
+        return sendJson(res, 500, { error: 'Failed to read protocol manifest' });
+      }
+      const nextCaps = { ...(existing.capabilities || {}) };
+      if (payload.capabilities && typeof payload.capabilities === 'object') {
+        const c = payload.capabilities;
+        if (typeof c.dropLeadingH1 === 'boolean') nextCaps.dropLeadingH1 = c.dropLeadingH1;
+        if (typeof c.allowSection === 'boolean') nextCaps.allowSection = c.allowSection;
+        if (typeof c.allowFigure === 'boolean') nextCaps.allowFigure = c.allowFigure;
+        if (typeof c.styleMode === 'string') {
+          if (!VALID_STYLE_MODES.has(c.styleMode)) return sendJson(res, 400, { error: 'Invalid styleMode' });
+          nextCaps.styleMode = c.styleMode;
+        }
+        if (typeof c.linkMode === 'string') {
+          if (!VALID_LINK_MODES.has(c.linkMode)) return sendJson(res, 400, { error: 'Invalid linkMode' });
+          nextCaps.linkMode = c.linkMode;
+        }
+        if (typeof c.tableMode === 'string') {
+          if (!VALID_TABLE_MODES.has(c.tableMode)) return sendJson(res, 400, { error: 'Invalid tableMode' });
+          nextCaps.tableMode = c.tableMode;
+        }
+        if (typeof c.codeMode === 'string') {
+          if (!VALID_CODE_MODES.has(c.codeMode)) return sendJson(res, 400, { error: 'Invalid codeMode' });
+          nextCaps.codeMode = c.codeMode;
+        }
+      }
+      const nextQuirks = Array.isArray(payload.quirks)
+        ? payload.quirks.map((q) => String(q || '').trim()).filter(Boolean).slice(0, 12)
+        : existing.quirks;
+      const updated = {
+        ...existing,
+        verified: typeof payload.verified === 'boolean' ? payload.verified : existing.verified,
+        verifiedAt: typeof payload.verified === 'boolean' && payload.verified
+          ? localTodayDate()
+          : (existing.verifiedAt || localTodayDate()),
+        capabilities: nextCaps,
+        ...(Array.isArray(nextQuirks) ? { quirks: nextQuirks } : {}),
+      };
+      fs.writeFileSync(targetFile, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+      return sendJson(res, 200, { protocol: { ...updated, file: `${protoId}.json` } });
     }
 
     if (req.method === 'GET' && pathname === '/api/fixture/kitchen-sink') {
