@@ -1,109 +1,95 @@
-# CDE Architecture (`v0.1`)
+# CDE Architecture (`v0.3.0`)
 
-## 1. Design Philosophy
+> **Bird's-Eye View**: CDE (Creator Development Environment) is a zero-dependency Node.js ESM microkernel wrapped in a thin Electron desktop shell. It connects local Markdown vaults, multi-engine CLI AI agents, a 10-platform protocol compiler, a native zero-image-host publisher, and an embedded shared-session browser without hard-merging external tools.
 
-> **Harness inside. Creator workbench outside. Everything is a plugin.**
+---
 
-`CDE` is a thin **microkernel** that turns independent open-source creator tools into one continuous flywheel:
-
-```text
-[radar] → [style] → [agent / writing] → [publish] → [analytics]
-   ↑                                                      │
-   └─────────────────── feedback loop ────────────────────┘
-```
-
-It intentionally does **not** fork or merge upstream tools (`TrendRadar`, `doocs/md`, `doocs/cose`, `c7s`). Each engine remains independent, upgradeable, and replaceable through standard manifests and MCP.
-
-## 2. Microkernel Boundaries
-
-The CDE kernel owns only **4 responsibilities**:
-
-1. **Article Contexts & State Machine**: Manages isolated per-article folders (`articles/<slug>/`) with a single `article.json` manifest (the creator equivalent of a Git worktree).
-2. **Local Agent Harness**: Launches and streams the user's already-authenticated local CLI agent (**Gemini CLI / Antigravity** primary; `codex`, `claude`, and optional BYOK adapters pluggable), passing the article folder as `cwd` and injecting style cards + MCP configs automatically.
-3. **Plugin & MCP Registry**: Discovers `plugins/*.json` manifests, tracks health/connection status, and wires MCP servers into agent sessions so creators never have to hand-edit `mcp.json`.
-4. **Doocs-Inspired Shell UI (Calm by Default, Harness on Demand)**:
-   - **Top bar**: clean menu (`文件` · `视图` · `插件` · `样式` · `帮助`), compact plugin status dots (`Radar` · `Doocs` · `c7s` · `Gemini`), and primary actions (`复制` · `发布` · `样式` · raw terminal toggle).
-   - **Left (narrow)**: single active tree switcher (`文章` · `热点` · `风格卡` · `复盘`) — never stacked into a noisy IDE sidebar.
-   - **Center**: spacious, distraction-free Markdown editor.
-   - **Right**: **multi-platform mobile preview** (`公众号 375px` · `小红书 3:4 卡片` · `𝕏 Thread`) with live style switching.
-   - **Floating `✦` AI Drawer**: tucked on the editor/preview divider (matching Doocs's calm feel). Opens Gemini / Antigravity chat on demand (with a pin-to-dock toggle) where MCP tool calls stay **humanized & collapsed by default**.
-
-> **Delivery Strategy**: **v0.1 starts as a local Web app (`127.0.0.1:8820`)** so the UI ships fast and stays 100% reusable. A thin Tauri / Electron desktop wrapper (for embedded Webview logins to web-based AI and creator platforms) is planned for **v1.0**.
-
-## 3. Extension Slots & `plugin.json` Contract
-
-Every plugin declares a single slot:
-
-- `radar` — trend & topic discovery
-- `style` — benchmark profiles & editorial rules
-- `agent` — local CLI agent or LLM adapter
-- `publish` — rendering, typesetting & multi-platform distribution
-- `analytics` — post-publish metrics, deltas & attribution
-
-### Minimal `plugin.json` Schema
-
-```json
-{
-  "id": "unique-plugin-id",
-  "name": "Human Readable Name",
-  "slot": "radar | style | agent | publish | analytics",
-  "transport": "mcp | local-cli | local-http | filesystem",
-  "mcp": {
-    "command": "npx",
-    "args": ["-y", "@scope/server"],
-    "env": {}
-  },
-  "ui": {
-    "tabTitle": "Optional Center Tab Name",
-    "url": "http://127.0.0.1:PORT"
-  },
-  "hooks": {
-    "before_topic": [],
-    "after_draft": [],
-    "after_publish": []
-  }
-}
-```
-
-Default reference manifests live under [`./plugins/`](./plugins/).
-
-## 4. Article State Machine (`article.json`)
-
-Each article lives in its own context folder (`articles/<slug>/`):
+## 1. System Topology
 
 ```text
-idea → benchmarked → drafting → ready → published → reviewed
+┌───────────────────────────────────────────────────────────────────────────┐
+│  Electron Desktop Shell (`desktop/main.mjs` + `desktop/preload.cjs`)     │
+│  ├─ Mascot Splash & Error Recovery (`desktop/splash.mjs`)                │
+│  ├─ Native 9-Platform Publisher (`desktop/publisher.mjs`, `*-core.mjs`)  │
+│  ├─ Embedded Multi-Tab Browser (`desktop/browser.mjs`, `*-core.mjs`)     │
+│  └─ SHA-256 Verified In-App Updater (`desktop/updater.mjs`, `*-core.mjs`)│
+│         ▲  Trusted loopback IPC (`127.0.0.1` + `persist:cde-platforms`)  │
+└─────────┼─────────────────────────────────────────────────────────────────┘
+          ▼
+┌───────────────────────────────────────────────────────────────────────────┐
+│  Zero-Dependency Local Kernel (`server.mjs`, `127.0.0.1:8820`)            │
+│  ├─ Vault FS & Frontmatter CRUD (`public/frontmatter.js`, `safeJoin()`)  │
+│  ├─ Local CLI Agent Runner (`agent-runner.mjs` → agy/claude/codex/...)   │
+│  ├─ Plugin Health & Protocol Loader (`plugins/*.json`, `protocols/*.json`)│
+│  └─ Static Native Frontend (`public/index.html`, `app.js`, `styles.css`) │
+└───────────────────────────────────────────────────────────────────────────┘
+          │  Optional external engines (never forked or hard-merged)
+          ▼
+   TrendRadar (:8080) · doocs/md (:8800) · doocs/cose (ext) · c7s (:8810)
 ```
 
-```json
-{
-  "slug": "example-article",
-  "title": "Example Title",
-  "status": "drafting",
-  "source": {
-    "type": "radar | manual | review",
-    "ref": "optional-topic-or-article-id"
-  },
-  "styleProfile": "profiles/default.md",
-  "draft": "draft.md",
-  "targets": ["wechat", "x"],
-  "publishedAt": null,
-  "analyticsRef": null,
-  "updatedAt": "2026-12-29T14:47:00+08:00"
-}
-```
+---
 
-## 5. Primary Agent Adapter: Gemini / Antigravity
+## 2. Code Map
 
-- **Default**: local Gemini CLI / Antigravity workflow session (`plugins/agent-gemini.json`).
-- **Context injection on launch**:
-  - Working directory set to `articles/<slug>/`
-  - Selected `styleProfile` rules loaded as context
-  - Enabled `radar` and `analytics` MCP servers auto-mounted
-- **Presentation rule**: surface high-level status lines in chat (e.g., `✓ Fetched 7-day movers from c7s`); keep raw JSON payloads and terminal stdout collapsed behind a single click / builder mode toggle.
+### Kernel & Agent Harness (Zero External Dependencies)
+- `server.mjs` — HTTP + SSE server (`127.0.0.1:8820`), recursive Vault scanner, folder/article CRUD, safe local image upload/serving (`safeJoin` + `realpathSync` + SVG sandbox), protocol/plugin discovery, and `/api/agent/*` SSE bridge with post-edit disk change detection.
+- `agent-runner.mjs` — Zero-config local CLI discovery (`agy`, `claude`, `codex`, `gemini`, `opencode`), real local model catalog probing (`agy models`, `~/.codex/models_cache.json`, `opencode models`, `settings.json`), model-family grouping, effort flag mapping, Windows `.cmd` verbatim-arg spawning, and `taskkill /t /f` process-tree cleanup.
+- `tests/cde.test.mjs` — Single-command verification gate (`npm test`) covering zero-dep invariant, syntax checks, HTTP path-traversal/SVG sandbox, AST/protocol Acid Test, frontmatter, agent runner, desktop core modules, and Doc-Drift link verification.
 
-## 6. v0.1 Roadmap
+### Native Frontend (`public/`)
+- `public/index.html` — 8-view application shell (Write, Radar, Calendar, Review, Plugins, Agents, Browser, Profile), docked swappable AI split canvas, and modals.
+- `public/styles.css` — Swiss hairline grid design system, resizable split-pane layout, custom minimal scrollbars, and Zero-Chrome component styles.
+- `public/app.js` — Application state, Vault tree & drag-and-drop, Smart Views, AI Composer (`@` refs, `/` commands, model/effort picker, auto-reload & 1-click undo), embedded browser bounds sync, and publish/updater modal controllers.
+- `public/frontmatter.js` — Pure zero-dep YAML Frontmatter parser/serializer shared by both `server.mjs` and browser code (preserves custom Obsidian properties and distribution ledger).
+- `public/publish.js` — Semantic Markdown AST parser, HTML/plain-text normalizers, and relative `./image.png` asset resolver.
+- `public/protocol-compiler.js` — Deterministic per-platform compiler and Acid Test conformance checker driven by `protocols/*.json`.
+- `public/cose-bridge.js` — Browser-mode `window.postMessage` bridge for `doocs/cose` extension fallback + safe external URL guards.
+- `public/live-editor.js` — Pure Markdown block-splitting and safe Live Preview helper.
+- `public/vendor/cm6-editor.js` — Pre-built self-contained CodeMirror 6 ESM bundle (built offline via `editor-bundle/src/index.js`, keeping root `package.json` zero-dependency).
+- `public/assets/agent-icons/antigravity.png` & `public/assets/agent-icons/gemini.png` — Official offline provider marks adapted from `stablyai/orca` (MIT).
 
-1. **Step 1 — Contracts** *(done)*: standalone `cde/` folder, `README.md`, `ARCHITECTURE.md`, and 5 default plugin manifests.
-2. **Step 2 — Minimal Local Web Kernel** (`127.0.0.1`): zero-bloat Node ESM server + three-pane UI reading `articles/`, checking plugin health (`TrendRadar` / `Doocs` / `c7s`), editing/previewing drafts, and triggering `doocs-md` handoff.
-3. **Step 3 — Local Agent Streaming**: spawn Gemini / Antigravity sessions per article context with auto-mounted MCP servers and collapsible tool-call cards.
+### Electron Desktop Shell (`desktop/`)
+> Every desktop subsystem splits pure logic (`*-core.mjs`, tested directly under Node in `tests/cde.test.mjs`) from Electron runtime bindings (`*.mjs`).
+
+- `desktop/main.mjs` — Bootstraps mascot splash immediately, spawns bundled `server.mjs`, validates trusted IPC senders, manages Vault switching, menus, and clean shutdown.
+- `desktop/preload.cjs` — Minimal `contextBridge` API (`window.cdeDesktop`) exposing publisher, browser, updater, and workspace chooser.
+- `desktop/publisher-core.mjs` & `desktop/publisher.mjs` — 9-platform native publishing engine sharing `persist:cde-platforms`, loopback/scheme guards (`isLoopbackHostname`, `isSafePlatformNavUrl`), and segmented OS clipboard image pasting.
+- `desktop/browser-core.mjs` & `desktop/browser.mjs` — Multi-tab `WebContentsView` embedded browser sharing `persist:cde-platforms`, iframe/redirect navigation guards, and 9-platform Launchpad.
+- `desktop/updater-core.mjs` & `desktop/updater.mjs` — SemVer comparison, pinned GitHub Release download allowlist, SHA-256 digest verification, and OS installer launcher.
+- `desktop/splash.mjs` — Zero-blank-screen mascot splash and crash/load-failure recovery screens.
+- `desktop/package.json` — Electron 35 + `electron-builder` packaging manifest (`extraResources` bundles `server.mjs`, `agent-runner.mjs`, `public/`, `plugins/`, `protocols/`, `fixtures/`, `assets/`).
+
+### Protocols, Plugins & Fixtures
+- `protocols/README.md` & `protocols/*.json` — Declarative formatting & desktop publishing protocols for 10 platforms (`wechat`, `zhihu`, `toutiao`, `juejin`, `csdn`, `baijiahao`, `sohu`, `wangyihao`, `xiaohongshu`, `x`).
+- `plugins/*.json` — External companion manifests declaring `id`, `name`, `slot`, and `transport`.
+- `fixtures/kitchen-sink.md` — Built-in Acid Test manuscript exercising every Markdown construct and local image path.
+
+---
+
+## 3. Architecture Decision Records (ADRs)
+
+### ADR-01: Zero External Dependencies in the Kernel
+- **Context**: Creators want a fast, inspectable, future-proof local tool that runs on Node ≥ 20 without `node_modules` supply-chain churn.
+- **Decision**: Keep root `package.json`, `server.mjs`, `agent-runner.mjs`, `public/*`, and `tests/*` strictly zero-dependency. Isolate Electron (`desktop/`) and the offline CM6 bundler (`editor-bundle/`) in sub-packages.
+- **Consequences**: Instant `npm start` / `npm test` (< 5s); pure `*-core.mjs` helpers stay unit-testable without booting Electron.
+
+### ADR-02: Thin Electron Shell Over Tauri (for `v0.2–v0.3`)
+- **Context**: Native 9-platform publishing and embedded post-publish tweaking require a unified Chromium session (`persist:cde-platforms`), native clipboard image paste, and `WebContentsView` layering across Windows & macOS.
+- **Decision**: Wrap the Node microkernel in a minimal Electron 35 shell (`desktop/`).
+- **Consequences**: Larger installer binary than Tauri, but consistent Chromium DOM/clipboard behavior across all 9 Chinese creator platforms and zero Rust toolchain friction.
+
+### ADR-03: Portable Markdown + YAML Frontmatter + Relative Images (Replacing `article.json`)
+- **Context**: Hardcoded `articles/<slug>/article.json` broke Obsidian vault interoperability and locked users into CDE's folder convention.
+- **Decision**: Store status and distribution ledger in standard YAML Frontmatter (`public/frontmatter.js`) and reference local images via portable `./file.png` relative paths; support both loose `.md` files and page bundles in arbitrary nested folders.
+- **Consequences**: Any folder of Markdown files is immediately a valid CDE Vault and remains 100% compatible with Obsidian/Git.
+
+### ADR-04: Declarative Platform Protocols + Zero-Image-Host Native Paste
+- **Context**: Hardcoding per-platform formatting hacks or forcing creators to maintain cloud image hosts causes recurring breakage and friction.
+- **Decision**: Compile a single Markdown AST against declarative `protocols/*.json` rules verified by `fixtures/kitchen-sink.md`; in Desktop mode, split local images into segments and paste them via Electron's native `clipboard.writeImage` + `webContents.paste()`.
+- **Consequences**: New platform quirks become small JSON rule updates verified by `npm test`, and local images publish cleanly without external image hosts.
+
+### ADR-05: Zero-Config Local CLI Agents Over Built-in API-Key Billing
+- **Context**: Power creators already pay for and authenticate Antigravity (`agy`), Claude Code, Codex, Gemini CLI, or OpenCode locally.
+- **Decision**: Auto-discover local CLIs, read their real local model catalogs (`agy models`, `~/.codex/models_cache.json`, `opencode models`, `settings.json`), and invoke them directly in the article directory with native edit permissions + 1-click undo.
+- **Consequences**: Zero API-key setup and full native tool access; cold-start latency depends on the underlying CLI (motivating persistent ACP / App-Server sessions in `v0.4.0`).
