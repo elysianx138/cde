@@ -15,7 +15,8 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'agy',
     name: 'Antigravity',
     cmd: 'agy',
-    args: ['-p', '--output-format', 'text', '--mode', 'accept-edits'],
+    args: ['--output-format', 'text', '--mode', 'accept-edits'],
+    promptFlag: '--print',
     modelFlag: '--model',
     listModelsArgs: ['models'],
     loginHint: 'agy',
@@ -191,7 +192,7 @@ export function sanitizeModelId(raw) {
   return s;
 }
 
-export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '') {
+export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawPrompt = '') {
   const base = Array.isArray(spec?.args) ? [...spec.args] : [];
   const model = sanitizeModelId(rawModel);
   const effort = sanitizeEffort(rawEffort);
@@ -226,6 +227,12 @@ export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '') {
     if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
     if (effort && !/-(low|medium|high|xhigh|max)$/i.test(model)) {
       extra.push('--effort', effort);
+    }
+    if (spec.promptFlag) {
+      // agy.exe requires --print <prompt> directly in argv (native executable, no shell);
+      // clamp to stay safely below Windows 32KB CreateProcessW limit.
+      const p = String(rawPrompt || '').trim().slice(0, 12_000);
+      if (p) extra.push(spec.promptFlag, p);
     }
     return [...base, ...extra];
   }
@@ -631,8 +638,9 @@ export function spawnLocalAgent({
     throw new Error(`Invalid executable path for ${spec.name}`);
   }
 
-  const finalArgs = buildAgentSpawnArgs(spec, model, effort);
+  const finalArgs = buildAgentSpawnArgs(spec, model, effort, prompt);
   const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(execPath);
+  const usesArgvPrompt = Boolean(spec.promptFlag && !isWinBatch);
   let child;
   if (isWinBatch) {
     const quotedArgs = finalArgs.map(quoteWinCmdArg).join(' ');
@@ -648,7 +656,7 @@ export function spawnLocalAgent({
     child = spawn(execPath, finalArgs, {
       cwd,
       env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: [usesArgvPrompt ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
   }

@@ -842,6 +842,12 @@ async function runAgentChat(promptText) {
   let hasError = false;
   let errorAuthInfo = null;
   let articleEditInfo = null;
+  const startedAt = Date.now();
+  const waitTimer = setInterval(() => {
+    if (fullReply || hasError) return;
+    const sec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+    bodyEl.textContent = `思考中… ${sec}s`;
+  }, 1000);
 
   let extraContext = '';
   for (const ref of state.attachedRefs) {
@@ -949,6 +955,7 @@ async function runAgentChat(promptText) {
       bodyEl.textContent = err?.message || 'Agent 调用失败';
     }
   } finally {
+    clearInterval(waitTimer);
     state.agentStreaming = false;
     state.agentAbortCtrl = null;
     if (sendBtn) {
