@@ -91,23 +91,173 @@ export function createDesktopUpdater({ onStateChange } = {}) {
     return snapshot();
   }
 
-  async function fetchWithAllowlistedRedirects(initialUrl, { headers = {}, signal } = {}) {
-    let url = initialUrl;
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      if (!isAllowedDownloadUrl(url)) {
-        throw new Error('更新下载地址不在允许的 GitHub 域名白名单内');
+  function downloadWithAllowlistedRedirects(initialUrl, {
+    headers = {},
+    signal,
+    partPath,
+    assetSize = 0,
+    onProgress = () => {},
+  } = {}) {
+    return new Promise((resolve, reject) => {
+      if (!isAllowedDownloadUrl(initialUrl)) {
+        reject(new Error('更新下载地址不在允许的 GitHub 域名白名单内'));
+        return;
       }
-      const resp = await net.fetch(url, { headers, redirect: 'manual', signal });
-      if (resp.status >= 300 && resp.status < 400) {
-        const loc = resp.headers.get('location');
-        resp.body?.cancel().catch(() => {});
-        if (!loc) throw new Error('下载重定向缺少目标地址');
-        url = new URL(loc, url).href;
-        continue;
+
+      let settled = false;
+      let redirects = 0;
+      let ws = null;
+      let wsClosedPromise = null;
+      let req = null;
+
+      const fail = async (err) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        try { req?.abort(); } catch { /* ignore */ }
+        if (ws) {
+          try { ws.destroy(); } catch { /* ignore */ }
+          if (wsClosedPromise) {
+            try { await wsClosedPromise; } catch { /* ignore */ }
+          }
+        }
+        try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch { /* ignore */ }
+        reject(err);
+      };
+
+      const onAbort = () => {
+        const abortErr = new Error('Download aborted');
+        abortErr.name = 'AbortError';
+        fail(abortErr);
+      };
+
+      if (signal?.aborted) {
+        onAbort();
+        return;
       }
-      return resp;
-    }
-    throw new Error('下载重定向次数过多');
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      try {
+        req = net.request({ method: 'GET', url: initialUrl, redirect: 'manual' });
+        for (const [k, v] of Object.entries(headers)) {
+          req.setHeader(k, v);
+        }
+      } catch (err) {
+        fail(err);
+        return;
+      }
+
+      req.on('redirect', (_statusCode, _method, redirectUrl) => {
+        if (settled) return;
+        redirects += 1;
+        if (redirects > MAX_REDIRECTS) {
+          fail(new Error('下载重定向次数过多'));
+          return;
+        }
+        if (!isAllowedDownloadUrl(redirectUrl)) {
+          fail(new Error('更新下载地址不在允许的 GitHub 域名白名单内'));
+          return;
+        }
+        try {
+          req.followRedirect();
+        } catch (err) {
+          fail(err);
+        }
+      });
+
+      req.on('error', (err) => {
+        fail(err instanceof Error ? err : new Error(String(err || '下载连接失败')));
+      });
+
+      req.on('response', (response) => {
+        if (settled) return;
+        const status = Number(response.statusCode || 0);
+        if (status < 200 || status >= 300) {
+          fail(new Error(`下载更新失败 (HTTP ${status || 'unknown'})`));
+          return;
+        }
+
+        const rawLen = Array.isArray(response.headers['content-length'])
+          ? response.headers['content-length'][0]
+          : response.headers['content-length'];
+        const contentLen = Number(rawLen || 0);
+        const totalBytes = contentLen > 0 ? contentLen : (assetSize || 0);
+        if (totalBytes > MAX_DOWNLOAD_BYTES) {
+          fail(new Error('更新包体积超过安全上限'));
+          return;
+        }
+
+        try {
+          ws = fs.createWriteStream(partPath);
+          wsClosedPromise = new Promise((res) => ws.once('close', res));
+        } catch (err) {
+          fail(err);
+          return;
+        }
+
+        ws.on('error', (err) => fail(err));
+
+        const hash = crypto.createHash('sha256');
+        let downloadedBytes = 0;
+        let lastEmit = 0;
+
+        response.on('data', (chunk) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          downloadedBytes += buf.length;
+          if (downloadedBytes > MAX_DOWNLOAD_BYTES) {
+            fail(new Error('更新包体积超过安全上限'));
+            return;
+          }
+          hash.update(buf);
+          if (!ws.write(buf)) {
+            response.pause();
+            ws.once('drain', () => {
+              if (!settled) response.resume();
+            });
+          }
+          const now = Date.now();
+          if (now - lastEmit >= 120) {
+            lastEmit = now;
+            const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+            onProgress({ downloadedBytes, totalBytes, percent });
+          }
+        });
+
+        response.on('error', (err) => {
+          fail(err instanceof Error ? err : new Error(String(err || '下载数据流中断')));
+        });
+
+        response.on('aborted', () => {
+          if (!settled) fail(new Error('下载连接被中断，请重试'));
+        });
+
+        response.on('end', async () => {
+          if (settled) return;
+          try {
+            ws.end();
+            await wsClosedPromise;
+            ws = null;
+            if (settled) return;
+            if (totalBytes > 0 && downloadedBytes !== totalBytes) {
+              fail(new Error('下载文件长度不完整，请重试'));
+              return;
+            }
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            resolve({
+              downloadedBytes,
+              totalBytes: totalBytes || downloadedBytes,
+              sha256Hex: hash.digest('hex').toLowerCase(),
+            });
+          } catch (err) {
+            fail(err);
+          }
+        });
+      });
+
+      req.end();
+    });
   }
 
   async function checkForUpdates({ silent = false } = {}) {
@@ -249,89 +399,21 @@ export function createDesktopUpdater({ onStateChange } = {}) {
       error: '',
     });
 
-    let ws = null;
-    let wsClosedPromise = null;
-    let streamError = null;
-    let reader = null;
     try {
       fs.mkdirSync(targetDir, { recursive: true });
-      const resp = await fetchWithAllowlistedRedirects(asset.url, {
+      const { downloadedBytes, totalBytes, sha256Hex } = await downloadWithAllowlistedRedirects(asset.url, {
         headers: { 'User-Agent': `CDE-Desktop/${currentVersion}` },
         signal: ac.signal,
-      });
-      if (!resp.ok || !resp.body) {
-        throw new Error(`下载更新失败 (HTTP ${resp.status})`);
-      }
-
-      const contentLen = Number(resp.headers.get('content-length') || 0);
-      const totalBytes = contentLen > 0 ? contentLen : (asset.size || 0);
-      if (totalBytes > MAX_DOWNLOAD_BYTES) {
-        throw new Error('更新包体积超过安全上限');
-      }
-
-      ws = fs.createWriteStream(partPath);
-      wsClosedPromise = new Promise((resolve) => ws.once('close', resolve));
-      ws.on('error', (err) => {
-        if (!streamError) streamError = err;
+        partPath,
+        assetSize: asset.size || 0,
+        onProgress: ({ downloadedBytes: db, totalBytes: tb, percent }) => {
+          setState({ downloadedBytes: db, totalBytes: tb, percent });
+        },
       });
 
-      const hash = crypto.createHash('sha256');
-      reader = resp.body.getReader();
-
-      let downloadedBytes = 0;
-      let lastEmit = 0;
-
-      while (true) {
-        if (streamError) throw streamError;
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (streamError) throw streamError;
-        const buf = Buffer.from(value);
-        downloadedBytes += buf.length;
-        if (downloadedBytes > MAX_DOWNLOAD_BYTES) {
-          throw new Error('更新包体积超过安全上限');
-        }
-        hash.update(buf);
-        if (!ws.write(buf)) {
-          await new Promise((resolve, reject) => {
-            if (streamError) { reject(streamError); return; }
-            const onDrain = () => { cleanup(); resolve(); };
-            const onErr = (err) => { cleanup(); reject(err); };
-            const onClose = () => { cleanup(); reject(streamError || new Error('写入流意外关闭')); };
-            const cleanup = () => {
-              ws.removeListener('drain', onDrain);
-              ws.removeListener('error', onErr);
-              ws.removeListener('close', onClose);
-            };
-            ws.once('drain', onDrain);
-            ws.once('error', onErr);
-            ws.once('close', onClose);
-          });
-        }
-
-        const now = Date.now();
-        if (now - lastEmit >= 120) {
-          lastEmit = now;
-          const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
-          setState({ downloadedBytes, totalBytes, percent });
-        }
-      }
-
-      ws.end();
-      await wsClosedPromise;
-      ws = null;
-      if (streamError) throw streamError;
-
-      if (totalBytes > 0 && downloadedBytes !== totalBytes) {
-        throw new Error('下载文件长度不完整，请重试');
-      }
-
-      if (asset.sha256) {
-        const actual = hash.digest('hex').toLowerCase();
-        if (actual !== asset.sha256) {
-          try { fs.unlinkSync(partPath); } catch { /* ignore */ }
-          throw new Error('更新包 SHA-256 校验失败，已自动删除损坏文件');
-        }
+      if (asset.sha256 && sha256Hex !== asset.sha256) {
+        try { fs.unlinkSync(partPath); } catch { /* ignore */ }
+        throw new Error('更新包 SHA-256 校验失败，已自动删除损坏文件');
       }
 
       fs.renameSync(partPath, finalPath);
@@ -344,13 +426,6 @@ export function createDesktopUpdater({ onStateChange } = {}) {
         error: '',
       });
     } catch (err) {
-      try { await reader?.cancel(); } catch { /* ignore */ }
-      if (ws) {
-        try { ws.destroy(); } catch { /* ignore */ }
-        if (wsClosedPromise) {
-          try { await wsClosedPromise; } catch { /* ignore */ }
-        }
-      }
       try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch { /* ignore */ }
 
       if (ac.signal.aborted || err?.name === 'AbortError') {

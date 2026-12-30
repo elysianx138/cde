@@ -117,6 +117,7 @@ const state = {
     open: false,
     returnFocusEl: null,
     notifiedVersion: localStorage.getItem('cde.notifiedUpdate') || '',
+    dismissedVersion: '',
     info: null,
   },
 };
@@ -2899,6 +2900,59 @@ function renderUpdateIndicators() {
     pill.hidden = true;
     sep.hidden = true;
   }
+  renderUpdateFloat();
+}
+
+function renderUpdateFloat() {
+  const card = $('updateFloat');
+  if (!card) return;
+  const info = state.update.info;
+  if (!isDesktopMode() || !info || !info.hasUpdate || state.update.open) {
+    card.hidden = true;
+    return;
+  }
+
+  const ver = info.latestVersion || '';
+  const isDismissed = Boolean(ver && state.update.dismissedVersion === ver);
+  if (isDismissed || !['available', 'downloading', 'downloaded'].includes(info.status)) {
+    card.hidden = true;
+    return;
+  }
+
+  const titleEl = $('updFloatTitle');
+  const subEl = $('updFloatSub');
+  const progWrap = $('updFloatProgWrap');
+  const progBar = $('updFloatProgBar');
+  const actBtn = $('btnUpdateFloatAction');
+
+  progWrap.hidden = true;
+  actBtn.disabled = false;
+
+  if (info.status === 'downloading') {
+    titleEl.textContent = `正在下载 CDE v${ver}`;
+    subEl.textContent = info.totalBytes > 0
+      ? `${info.percent}% · ${fmtMb(info.downloadedBytes)} / ${fmtMb(info.totalBytes)}`
+      : `已下载 ${fmtMb(info.downloadedBytes)}…`;
+    progWrap.hidden = false;
+    progBar.style.width = `${Math.max(0, Math.min(100, info.percent || 0))}%`;
+    actBtn.textContent = '下载中…';
+    actBtn.disabled = true;
+  } else if (info.status === 'downloaded') {
+    const kind = info.asset?.kind;
+    titleEl.textContent = `CDE v${ver} 已就绪`;
+    subEl.textContent = kind === 'portable'
+      ? '新版便携包已完成校验，点击定位文件。'
+      : '已完成 SHA-256 校验，稿件与配置完整保留。';
+    actBtn.textContent = kind === 'portable' ? '定位新版' : (kind === 'dmg' ? '打开安装' : '重启并更新');
+  } else {
+    titleEl.textContent = `发现新版本 v${ver}`;
+    subEl.textContent = info.asset?.size
+      ? `当前 v${info.currentVersion} · 安装包 ${fmtMb(info.asset.size)}`
+      : `当前 v${info.currentVersion}，点击一键下载更新`;
+    actBtn.textContent = info.asset ? '立即更新' : '前往下载';
+  }
+
+  card.hidden = false;
 }
 
 function renderUpdateModal() {
@@ -2995,16 +3049,13 @@ function renderUpdateModal() {
 
 function handleDesktopUpdateState(nextInfo) {
   if (!nextInfo || typeof nextInfo !== 'object') return;
-  const prevHasUpdate = Boolean(state.update.info?.hasUpdate);
+  const prevStatus = state.update.info?.status;
   state.update.info = nextInfo;
-  renderUpdateModal();
-
-  // Gentle non-blocking toast once per new version when background check discovers an update
-  if (nextInfo.hasUpdate && !prevHasUpdate && !state.update.open && nextInfo.latestVersion && state.update.notifiedVersion !== nextInfo.latestVersion) {
-    state.update.notifiedVersion = nextInfo.latestVersion;
-    try { localStorage.setItem('cde.notifiedUpdate', nextInfo.latestVersion); } catch { /* ignore */ }
-    showToast(`发现 CDE 新版本 v${nextInfo.latestVersion}，点击右下角可一键更新`, 3600);
+  // Re-surface the bottom-right card once download completes so user can install in 1 click
+  if (nextInfo.status === 'downloaded' && prevStatus !== 'downloaded') {
+    state.update.dismissedVersion = '';
   }
+  renderUpdateModal();
 }
 
 async function openUpdateModal({ check = false } = {}) {
@@ -3036,6 +3087,7 @@ function closeUpdateModal() {
   if (!state.update.open) return;
   state.update.open = false;
   $('updateMask').hidden = true;
+  renderUpdateFloat();
   syncBrowserViewportBounds();
   if (state.update.returnFocusEl?.isConnected) {
     state.update.returnFocusEl.focus();
@@ -3410,6 +3462,13 @@ function bindEvents() {
     }
   });
   $('btnActionUpdate').addEventListener('click', handleUpdatePrimaryAction);
+  $('btnUpdateFloatAction')?.addEventListener('click', handleUpdatePrimaryAction);
+  $('btnUpdateFloatDetails')?.addEventListener('click', () => openUpdateModal({ check: false }));
+  $('btnDismissUpdateFloat')?.addEventListener('click', () => {
+    const ver = state.update.info?.latestVersion || '';
+    if (ver) state.update.dismissedVersion = ver;
+    if ($('updateFloat')) $('updateFloat').hidden = true;
+  });
   $('btnClosePublish').addEventListener('click', closePublishModal);
   $('btnCancelPublish').addEventListener('click', closePublishModal);
   $('publishMask').addEventListener('click', (e) => { if (e.target === $('publishMask')) closePublishModal(); });
