@@ -63,6 +63,8 @@ const state = {
   agentProviderFilter: 'all',
   agentStreaming: false,
   agentAbortCtrl: null,
+  attachedRefs: [],
+  composerMenu: { open: false, kind: null, items: [], idx: 0, tokenStart: -1 },
   browser: { tabs: [{ id: 'web-1', title: '新标签', url: '', loading: false, canGoBack: false, canGoForward: false }], activeTabId: 'web-1' },
   protocols: [],
   c7s: null,
@@ -449,6 +451,124 @@ function renderAgentsConfigView() {
   });
 }
 
+const SLASH_COMMANDS = [
+  { cmd: '/polish', label: '润色去水', prompt: '请通读当前稿件，在不改变我原意和个人语气的前提下，润色表达、去掉套话和冗余句子，直接给出修改后的完整正文。' },
+  { cmd: '/titles', label: '起 5 个标题', prompt: '基于当前稿件的核心观点，起 5 个更有点击欲但不标题党的公众号标题，并简短说明每个标题的切入点。' },
+  { cmd: '/critique', label: '检查逻辑与节奏', prompt: '帮我挑出当前稿件中逻辑跳跃、论据偏弱或节奏拖沓的地方，按条目列出具体修改建议。' },
+  { cmd: '/lead', label: '写开篇与结尾', prompt: '请为当前稿件提炼一段 80 字以内的开篇导语和一段有力的结尾收束。' },
+  { cmd: '/clear', label: '清空当前会话', action: 'clear' },
+];
+
+function renderAttachedRefs() {
+  const el = $('aiAttached');
+  if (!el) return;
+  if (!state.attachedRefs.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = state.attachedRefs.map((ref, idx) => `
+    <span class="ai-ref-chip" title="${esc(ref.label)}">
+      <span>@${esc(ref.label)}</span>
+      <button type="button" data-rm-ref="${idx}" aria-label="移除引用">×</button>
+    </span>`).join('');
+  el.querySelectorAll('[data-rm-ref]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.attachedRefs.splice(Number(btn.dataset.rmRef), 1);
+      renderAttachedRefs();
+    });
+  });
+}
+
+function closeComposerMenu() {
+  state.composerMenu = { open: false, kind: null, items: [], idx: 0, tokenStart: -1 };
+  if ($('composerMenu')) $('composerMenu').hidden = true;
+}
+
+function openComposerMenu(kind, query = '', tokenStart = -1) {
+  const q = String(query || '').trim().toLowerCase();
+  let items = [];
+  if (kind === 'slash') {
+    items = SLASH_COMMANDS
+      .filter((c) => !q || c.cmd.slice(1).includes(q) || c.label.includes(q))
+      .map((c) => ({ key: c.cmd, desc: c.label, data: c }));
+  } else {
+    const base = [
+      { key: '@当前稿件', desc: state.activeTitle || '当前编辑器内容', data: { type: 'current', id: '__current__', label: state.activeTitle || '当前稿件' } },
+      { key: '@风格规范', desc: '文章接手文档 / 专栏规范', data: { type: 'style', id: '__style__', label: '风格规范' } },
+    ];
+    const artItems = state.articles
+      .filter((a) => a.slug !== state.activeSlug)
+      .slice(0, 12)
+      .map((a) => ({ key: `@${a.title}`, desc: a.folder || '根目录', data: { type: 'article', id: a.slug, label: a.title } }));
+    items = [...base, ...artItems].filter((it) => !q || it.key.toLowerCase().includes(q) || it.desc.toLowerCase().includes(q));
+  }
+
+  if (!items.length) {
+    closeComposerMenu();
+    return;
+  }
+  state.composerMenu = { open: true, kind, items: items.slice(0, 8), idx: 0, tokenStart };
+  renderComposerMenu();
+}
+
+function renderComposerMenu() {
+  const el = $('composerMenu');
+  const m = state.composerMenu;
+  if (!el || !m.open || !m.items.length) {
+    if (el) el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = m.items.map((it, i) => `
+    <button class="cm-item ${i === m.idx ? 'active' : ''}" data-cm-idx="${i}" type="button">
+      <span class="cm-item-main">
+        <span class="cm-item-key">${esc(it.key)}</span>
+      </span>
+      <span class="cm-item-desc">${esc(it.desc)}</span>
+    </button>`).join('');
+  el.querySelectorAll('[data-cm-idx]').forEach((btn) => {
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      pickComposerMenuItem(Number(btn.dataset.cmIdx));
+    });
+  });
+}
+
+function pickComposerMenuItem(index) {
+  const m = state.composerMenu;
+  const item = m.items[index];
+  if (!item) { closeComposerMenu(); return; }
+  const input = $('aiInput');
+  const val = input.value;
+  const caret = input.selectionStart ?? val.length;
+  const cleaned = m.tokenStart >= 0 ? (val.slice(0, m.tokenStart) + val.slice(caret)) : val;
+
+  if (m.kind === 'slash') {
+    closeComposerMenu();
+    if (item.data.action === 'clear') {
+      input.value = '';
+      $('aiMessages').innerHTML = '';
+      state.attachedRefs = [];
+      renderAttachedRefs();
+      return;
+    }
+    input.value = cleaned.trim() ? `${item.data.prompt}\n${cleaned.trim()}` : item.data.prompt;
+    input.focus();
+    return;
+  }
+
+  // @ mention reference
+  if (!state.attachedRefs.some((r) => r.id === item.data.id)) {
+    state.attachedRefs.push(item.data);
+    renderAttachedRefs();
+  }
+  input.value = cleaned;
+  closeComposerMenu();
+  input.focus();
+}
+
 function renderAgentUi() {
   const dot = $('aiAgentDot');
   const active = getActiveAgent();
@@ -466,22 +586,16 @@ function renderAgentUi() {
   if (state.view === 'agents') renderAgentsConfigView();
 
   const box = $('aiMessages');
-  if (box && box.children.length === 0 && state.agents.length > 0) {
-    if (active) {
-      box.innerHTML = `
-        <div class="ai-msg">
-          <div class="ai-msg-head">${esc(active.name)} · 本机零配置就绪</div>
-          <div class="ai-msg-body">已与当前稿件并排共创，无需填写 API Key。下方可随时切换本机智能体。</div>
-        </div>`;
-    } else {
-      const hints = state.agents.map((a) => `<code>${esc(a.installHint)}</code>`).join('');
-      box.innerHTML = `
-        <div class="ai-empty">
-          <strong>未检测到本机 CLI 智能体</strong><br/>
-          安装任意一个后点击左下角刷新即可零配置接入：
-          ${hints}
-        </div>`;
-    }
+  if (box && box.children.length === 0 && state.agents.length > 0 && !active) {
+    const hints = state.agents.map((a) => `<code>${esc(a.installHint)}</code>`).join('');
+    box.innerHTML = `
+      <div class="ai-empty">
+        <strong>未检测到本机 CLI 智能体</strong><br/>
+        安装任意一个后点击左下角刷新即可使用：
+        ${hints}
+      </div>`;
+  } else if (box && active && box.querySelector('.ai-empty')) {
+    box.innerHTML = '';
   }
   updateStatusBar();
 }
@@ -541,13 +655,29 @@ async function runAgentChat(promptText) {
   let hasError = false;
   let errorAuthInfo = null;
 
+  let extraContext = '';
+  for (const ref of state.attachedRefs) {
+    if (ref.type === 'article' && ref.id) {
+      try {
+        const r = await fetch(`/api/articles/${encodeURIComponent(ref.id)}`);
+        if (r.ok) {
+          const d = await r.json();
+          if (d?.article?.content) {
+            extraContext += `\n\n【引用稿件：${d.article.title || ref.label}】\n${d.article.content.slice(0, 6000)}`;
+          }
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  const finalPrompt = extraContext ? `${prompt}${extraContext}` : prompt;
+
   try {
     const resp = await fetch('/api/agent/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         agentId: active.id,
-        prompt,
+        prompt: finalPrompt,
         title: $('titleInput').value || state.activeTitle || '',
         content: $('editor').value || '',
         includeStyle: true,
@@ -709,9 +839,14 @@ function updateStatusBar() {
     b.addEventListener('click', () => switchView('plugins'));
   });
 
-  if ($('aiCtxSummary')) {
-    const t = ($('titleInput').value || state.activeTitle || '未命名稿件').trim();
-    $('aiCtxSummary').textContent = `当前稿件：${t} · ${fmtNum(words)} 字`;
+  if ($('crumbPath')) {
+    const slugPath = state.isFixture
+      ? 'fixtures / kitchen-sink.md'
+      : (state.activeSlug ? `${state.vaultName || 'articles'} / ${state.activeSlug.split('/').join(' / ')}` : (state.vaultName || 'articles'));
+    $('crumbPath').textContent = slugPath;
+  }
+  if ($('crumbMeta')) {
+    $('crumbMeta').textContent = `${fmtNum(words)} 字 · ${mins} 分钟`;
   }
 }
 
@@ -1812,7 +1947,6 @@ function applySplitLayout() {
 
   $('btnTogglePreview')?.classList.toggle('on', showPreview);
   $('btnToggleAgent')?.classList.toggle('on', showAgent);
-  if ($('btnSwapAgent')) $('btnSwapAgent').hidden = !showAgent;
 }
 
 function togglePreview(force) {
@@ -2865,12 +2999,22 @@ function bindEvents() {
   $('cmdBtn').addEventListener('click', openPalette);
   $('sbCmd').addEventListener('click', openPalette);
   $('btnToggleAgent')?.addEventListener('click', () => toggleAi());
-  $('btnSwapAgent')?.addEventListener('click', swapAgentSide);
+  $('btnClearAi')?.addEventListener('click', () => {
+    $('aiMessages').innerHTML = '';
+    state.attachedRefs = [];
+    renderAttachedRefs();
+    $('aiInput')?.focus();
+  });
   $('btnSwapAgentInner')?.addEventListener('click', swapAgentSide);
-  $('btnOpenAgentsView')?.addEventListener('click', () => switchView('agents'));
   $('btnCloseAi').addEventListener('click', () => toggleAi(false));
+  $('btnComposerAttach')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.composerMenu.open && state.composerMenu.kind === 'mention') closeComposerMenu();
+    else openComposerMenu('mention', '', -1);
+  });
   $('btnAgentPicker')?.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeComposerMenu();
     const pop = $('agentPopover');
     if (!pop) return;
     const nextOpen = pop.hidden;
@@ -2884,6 +3028,7 @@ function bindEvents() {
   $('agentPickerSearch')?.addEventListener('input', renderAgentPopover);
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#agentPickerAnchor')) closeAgentPopover();
+    if (!e.target.closest('#aiForm')) closeComposerMenu();
   });
   const refreshAgents = async () => {
     await loadAgents();
@@ -2892,12 +3037,6 @@ function bindEvents() {
   };
   $('btnRefreshAgents')?.addEventListener('click', (e) => { e.stopPropagation(); refreshAgents(); });
   $('btnRefreshAgentsPage')?.addEventListener('click', refreshAgents);
-  document.querySelectorAll('.ai-chip[data-ai-prompt]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (state.agentStreaming) return;
-      runAgentChat(btn.dataset.aiPrompt);
-    });
-  });
 
   $('btnNewFolder')?.addEventListener('click', () => openFolderModal({ mode: 'create', parent: '' }));
   $('btnNewArticle').addEventListener('click', () => createArticle(''));
@@ -3057,7 +3196,49 @@ function bindEvents() {
     $('aiInput').value = '';
     runAgentChat(prompt);
   });
+  $('aiInput').addEventListener('input', () => {
+    const input = $('aiInput');
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(140, Math.max(42, input.scrollHeight))}px`;
+    const caret = input.selectionStart ?? input.value.length;
+    const before = input.value.slice(0, caret);
+    const slashM = before.match(/(?:^|\s)(\/[^\s]*)$/);
+    if (slashM) {
+      openComposerMenu('slash', slashM[1].slice(1), caret - slashM[1].length);
+      return;
+    }
+    const atM = before.match(/(?:^|\s)(@[^\s]*)$/);
+    if (atM) {
+      openComposerMenu('mention', atM[1].slice(1), caret - atM[1].length);
+      return;
+    }
+    if (state.composerMenu.open) closeComposerMenu();
+  });
   $('aiInput').addEventListener('keydown', (e) => {
+    if (state.composerMenu.open) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        state.composerMenu.idx = (state.composerMenu.idx + 1) % state.composerMenu.items.length;
+        renderComposerMenu();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        state.composerMenu.idx = (state.composerMenu.idx - 1 + state.composerMenu.items.length) % state.composerMenu.items.length;
+        renderComposerMenu();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        pickComposerMenuItem(state.composerMenu.idx);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeComposerMenu();
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       $('aiForm').requestSubmit();
@@ -3092,7 +3273,8 @@ function bindEvents() {
       return;
     }
     if (e.key === 'Escape') {
-      if ($('agentPopover') && !$('agentPopover').hidden) closeAgentPopover();
+      if (state.composerMenu.open) closeComposerMenu();
+      else if ($('agentPopover') && !$('agentPopover').hidden) closeAgentPopover();
       else if ($('statusMenu') && !$('statusMenu').hidden) closeStatusMenu();
       else if (!$('updateMask').hidden) closeUpdateModal();
       else if (!$('publishMask').hidden) closePublishModal();
