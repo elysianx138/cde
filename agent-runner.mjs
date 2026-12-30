@@ -15,6 +15,7 @@ export const AGENT_CATALOG = Object.freeze([
     name: 'Claude Code',
     cmd: 'claude',
     args: ['-p', '--output-format', 'text'],
+    loginHint: 'claude',
     installHint: 'npm i -g @anthropic-ai/claude-code',
   },
   {
@@ -22,6 +23,7 @@ export const AGENT_CATALOG = Object.freeze([
     name: 'Codex CLI',
     cmd: 'codex',
     args: ['exec', '-'],
+    loginHint: 'codex login',
     installHint: 'npm i -g @openai/codex',
   },
   {
@@ -29,6 +31,7 @@ export const AGENT_CATALOG = Object.freeze([
     name: 'Gemini CLI',
     cmd: 'gemini',
     args: ['-p', ''],
+    loginHint: 'gemini',
     installHint: 'npm i -g @google/gemini-cli',
   },
   {
@@ -36,9 +39,83 @@ export const AGENT_CATALOG = Object.freeze([
     name: 'OpenCode',
     cmd: 'opencode',
     args: ['run'],
+    loginHint: 'opencode',
     installHint: 'npm i -g opencode-ai',
   },
 ]);
+
+export function classifyAgentError(agent, stderrText, exitCode) {
+  const raw = stripAnsi(stderrText || '').trim();
+  const lower = raw.toLowerCase();
+  const name = agent?.name || 'Agent';
+  const loginCmd = agent?.loginHint || agent?.cmd || '';
+
+  if (
+    /\b401\b/.test(lower)
+    || /unauthori[sz]ed|unauthenticated|not logged in|please log\s?in|login required|invalid api key|auth(entication)?\s+(error|failed|required)|token expired/.test(lower)
+  ) {
+    return {
+      authRequired: true,
+      loginCmd,
+      message: `${name} 尚未登录或登录态已过期。点击下方「打开终端登录」完成授权后即可直接使用，或在下方切换其他已登录的智能体。`,
+    };
+  }
+
+  if (/\b429\b/.test(lower) || /rate\s*limit|quota|too many requests/.test(lower)) {
+    return {
+      authRequired: false,
+      loginCmd: '',
+      message: `${name} 当前触发限流或额度不足，请稍后重试或切换其他智能体。`,
+    };
+  }
+
+  if (/econnrefused|enotfound|etimedout|fetch failed|network error|socket hang up|econnreset/.test(lower)) {
+    return {
+      authRequired: false,
+      loginCmd: '',
+      message: `${name} 网络连接失败，请检查本机代理或网络后重试。`,
+    };
+  }
+
+  const tail = raw.split(/\r?\n/).filter(Boolean).slice(-3).join(' ').slice(0, 260);
+  return {
+    authRequired: false,
+    loginCmd: '',
+    message: tail || `${name} 执行失败（退出码 ${exitCode ?? 'unknown'}）`,
+  };
+}
+
+export function launchAgentLoginTerminal(agentId, { env = process.env, platform = process.platform } = {}) {
+  const spec = AGENT_CATALOG.find((a) => a.id === agentId);
+  if (!spec) throw new Error(`Unknown agent: ${agentId}`);
+  const execPath = findExecutable(spec.cmd, { env, platform });
+  if (!execPath) throw new Error(`未检测到本地 ${spec.name}（${spec.cmd}）`);
+  if (/["\r\n]/.test(execPath)) throw new Error('Invalid executable path');
+
+  const loginArgs = spec.id === 'codex' ? ['login'] : [];
+  if (platform === 'win32') {
+    const argStr = loginArgs.map(quoteWinCmdArg).join(' ');
+    const title = `CDE - ${spec.name} Login`;
+    const inner = argStr ? `"${execPath}" ${argStr}` : `"${execPath}"`;
+    const child = spawn(
+      env.ComSpec || 'cmd.exe',
+      ['/d', '/s', '/c', `start "${title}" cmd /k "${inner}"`],
+      { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true },
+    );
+    child.unref();
+    return { ok: true, agentId: spec.id, loginCmd: spec.loginHint };
+  }
+
+  if (platform === 'darwin') {
+    const cmdText = [execPath, ...loginArgs].map((p) => `'${String(p).replace(/'/g, "'\\''")}'`).join(' ');
+    const osa = `tell application "Terminal" to do script "${cmdText.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    const child = spawn('osascript', ['-e', osa], { detached: true, stdio: 'ignore' });
+    child.unref();
+    return { ok: true, agentId: spec.id, loginCmd: spec.loginHint };
+  }
+
+  return { ok: false, agentId: spec.id, loginCmd: spec.loginHint, message: `请在终端运行：${spec.loginHint}` };
+}
 
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 

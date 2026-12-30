@@ -12,8 +12,10 @@ import {
 } from './public/frontmatter.js';
 import {
   buildCreatorPrompt,
+  classifyAgentError,
   discoverLocalAgents,
   killProcessTree,
+  launchAgentLoginTerminal,
   spawnLocalAgent,
   stripAnsi,
 } from './agent-runner.mjs';
@@ -1035,6 +1037,22 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, discovery);
     }
 
+    if (req.method === 'POST' && pathname === '/api/agent/login') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON payload' });
+      }
+      const agentId = String(payload.agentId || '').trim();
+      try {
+        const resLogin = launchAgentLoginTerminal(agentId);
+        return sendJson(res, 200, resLogin);
+      } catch (err) {
+        return sendJson(res, 400, { error: err instanceof Error ? err.message : '无法打开登录终端' });
+      }
+    }
+
     if (req.method === 'POST' && pathname === '/api/agent/chat') {
       let payload;
       try {
@@ -1133,8 +1151,8 @@ const server = http.createServer(async (req, res) => {
 
       child.on('close', (code) => {
         if (code && code !== 0 && !closed) {
-          const detail = stderrBuf.trim().split(/\r?\n/).slice(-3).join(' ');
-          sendEvent('error', { message: detail || `${agent.name} 退出码 ${code}` });
+          const info = classifyAgentError(agent, stderrBuf, code);
+          sendEvent('error', info);
         } else {
           sendEvent('done', { code: code ?? 0 });
         }
