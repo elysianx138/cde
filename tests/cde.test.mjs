@@ -1309,6 +1309,35 @@ test('public/vendor/cm6-editor.js bundles CodeMirror 6 cleanly as self-contained
   assert.equal(typeof mod.createCodeMirrorEditor, 'function', 'bundle must export createCodeMirrorEditor');
 });
 
+test('public/vendor/oss-kit.js bundles js-yaml, marked, highlight.js, and diff safely as self-contained ESM', async () => {
+  const bundlePath = path.join(ROOT, 'public', 'vendor', 'oss-kit.js');
+  assert.ok(fs.existsSync(bundlePath), 'oss-kit.js bundle must exist');
+  const { loadYaml, dumpYaml, renderSafeMarkdown, computeLineDiff } = await import('../public/vendor/oss-kit.js');
+
+  // js-yaml handles nested Obsidian properties cleanly
+  const y = loadYaml('title: "测试"\ntags:\n  - 写作\n  - AI\ncustom:\n  nested: true\n');
+  assert.deepEqual(y, { title: '测试', tags: ['写作', 'AI'], custom: { nested: true } });
+  assert.ok(dumpYaml(y).includes('nested: true'));
+
+  // marked + highlight.js renders safe GFM Markdown and strips raw HTML / javascript: URLs
+  const html = renderSafeMarkdown('## 标题\n\n<script>alert(1)</script>\n\n[bad](javascript:alert(1))\n\n```js\nconst x = 1;\n```');
+  assert.ok(html.includes('<h2>标题</h2>'));
+  assert.ok(!html.includes('<script>'), 'raw script tags must be escaped');
+  assert.ok(!html.includes('javascript:'), 'javascript: links must be stripped');
+  assert.ok(html.includes('hljs-keyword'), 'code blocks must be syntax highlighted by highlight.js');
+
+  // diff computes accurate added/removed line counts
+  const d = computeLineDiff('第一行\n第二行\n', '第一行\n第二行改写\n第三行\n');
+  assert.equal(d.removed, 1);
+  assert.equal(d.added, 2);
+
+  // Prototype pollution guard in YAML frontmatter
+  const evilFm = parseFrontmatter('---\ntitle: safe\n__proto__:\n  polluted: yes\npublished:\n  constructor: bad\n  wechat: 2026-12-30\n---\n\nbody\n');
+  assert.equal(evilFm.extra.polluted, undefined, '__proto__ must not tamper with extra prototype');
+  assert.equal(Object.prototype.hasOwnProperty.call(evilFm.meta.published, 'constructor'), false, 'constructor must be rejected in published');
+  assert.equal(evilFm.meta.published.wechat, '2026-12-30');
+});
+
 test('frontmatter.js parses, serializes, preserves custom Obsidian properties, and strips cleanly in publish AST', () => {
   const raw = [
     '---',

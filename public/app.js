@@ -1,5 +1,6 @@
 import { buildCosePayload, createCoseBridge, extractPlainDesc, safeExternalUrl, safePublicThumb } from './cose-bridge.js';
 import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
+import { computeLineDiff, renderSafeMarkdown } from './vendor/oss-kit.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
 import { assetUrl, parseMarkdownAst } from './publish.js';
 
@@ -917,7 +918,8 @@ async function runAgentChat(promptText) {
         try { parsed = JSON.parse(dataLine); } catch { continue; }
         if (evName === 'chunk' && parsed?.text) {
           fullReply += parsed.text;
-          bodyEl.textContent = fullReply;
+          bodyEl.classList.add('ai-md');
+          bodyEl.innerHTML = renderSafeMarkdown(fullReply);
           box.scrollTop = box.scrollHeight;
         } else if (evName === 'article_updated' && parsed?.article) {
           articleEditInfo = parsed;
@@ -937,6 +939,7 @@ async function runAgentChat(promptText) {
         } else if (evName === 'error') {
           hasError = true;
           a.classList.add('err');
+          bodyEl.classList.remove('ai-md');
           bodyEl.textContent = parsed?.message || 'Agent 执行失败';
           if (parsed?.authRequired) {
             errorAuthInfo = { agentId: active.id, loginCmd: parsed.loginCmd || active.cmd };
@@ -946,6 +949,7 @@ async function runAgentChat(promptText) {
     }
 
     if (!hasError && !fullReply.trim()) {
+      bodyEl.classList.remove('ai-md');
       bodyEl.textContent = articleEditInfo ? '已直接修改当前稿件。' : '（无输出）';
     } else if (!hasError && fullReply.trim()) {
       state.agentHistory.push({ role: 'user', content: prompt });
@@ -954,10 +958,14 @@ async function runAgentChat(promptText) {
     }
   } catch (err) {
     if (err?.name === 'AbortError') {
-      if (!fullReply.trim()) bodyEl.textContent = '已停止生成';
+      if (!fullReply.trim()) {
+        bodyEl.classList.remove('ai-md');
+        bodyEl.textContent = '已停止生成';
+      }
     } else {
       hasError = true;
       a.classList.add('err');
+      bodyEl.classList.remove('ai-md');
       bodyEl.textContent = err?.message || 'Agent 调用失败';
     }
   } finally {
@@ -996,6 +1004,23 @@ async function runAgentChat(promptText) {
       a.appendChild(authBar);
       box.scrollTop = box.scrollHeight;
     } else if (articleEditInfo && articleEditInfo.slug === state.activeSlug) {
+      const diffRes = computeLineDiff(articleEditInfo.beforeContent ?? '', articleEditInfo.article?.content ?? '');
+      if (diffRes.added || diffRes.removed) {
+        const diffBox = document.createElement('details');
+        diffBox.className = 'ai-diff-card';
+        diffBox.open = diffRes.lines.length <= 24;
+        const rowsHtml = diffRes.lines.map((l) => {
+          const sign = l.type === 'add' ? '+' : (l.type === 'del' ? '-' : ' ');
+          return `<div class="ai-diff-line ${l.type}"><span>${sign}</span><code>${esc(l.text)}</code></div>`;
+        }).join('');
+        diffBox.innerHTML = `
+          <summary class="ai-diff-summary">
+            <span>查看稿件变更</span>
+            <span class="ai-diff-stats"><em class="add">+${diffRes.added}</em> <em class="del">-${diffRes.removed}</em></span>
+          </summary>
+          <div class="ai-diff-body">${rowsHtml}${diffRes.truncated ? '<div class="ai-diff-more">… 更多变更请直接在编辑器查看</div>' : ''}</div>`;
+        a.appendChild(diffBox);
+      }
       const editBar = document.createElement('div');
       editBar.className = 'ai-msg-actions';
       editBar.innerHTML = `

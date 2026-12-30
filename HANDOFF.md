@@ -27,7 +27,7 @@
 | Modify UI layout, AI composer, Vault tree, browser pane, modals | `public/index.html`, `public/app.js`, `public/styles.css` |
 | Fix YAML Frontmatter parsing, status, or distribution ledger | `public/frontmatter.js` |
 | Fix Markdown AST, platform formatting, or Acid Test rules | `public/publish.js`, `public/protocol-compiler.js`, `protocols/*.json`, `fixtures/kitchen-sink.md` |
-| Edit CodeMirror 6 Live Preview behavior & rebuild bundle | `editor-bundle/src/index.js` → `public/vendor/cm6-editor.js` |
+| Edit CodeMirror 6 or curated OSS kit (`js-yaml`, `marked`, `highlight.js`, `diff`) | `editor-bundle/src/index.js`, `editor-bundle/src/oss-kit.js` → `public/vendor/cm6-editor.js`, `public/vendor/oss-kit.js` |
 | Change Electron window, IPC, Vault switcher, or packaging | `desktop/main.mjs`, `desktop/preload.cjs`, `desktop/package.json` |
 | Fix 9-platform native publishing or loopback/URL security | `desktop/publisher-core.mjs`, `desktop/publisher.mjs` |
 | Fix embedded `WebContentsView` browser tabs/bounds/launchpad | `desktop/browser-core.mjs`, `desktop/browser.mjs` |
@@ -41,7 +41,7 @@
 
 - Run test gate: `npm test` (runs `node --test tests/cde.test.mjs`, ~4s; **must pass before any commit**).
 - Start local kernel: `node server.mjs` (serves `http://127.0.0.1:8820`, respects `CDE_WORKSPACE`).
-- Rebuild CM6 vendor bundle (only if `editor-bundle/src/index.js` changes): `cd editor-bundle; npm run build`.
+- Rebuild vendor bundles (`cm6-editor.js` + `oss-kit.js`): `cd editor-bundle; npm run build`.
 - Chain commands in PowerShell 5.1 with `;` and `$LASTEXITCODE` (never `&&` or `||`).
 
 ---
