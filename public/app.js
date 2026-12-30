@@ -56,6 +56,10 @@ const state = {
   assetBaseUrl: null,
   filter: 'active',
   plugins: [],
+  agents: [],
+  selectedAgentId: localStorage.getItem('cde.agentId') || '',
+  agentStreaming: false,
+  agentAbortCtrl: null,
   protocols: [],
   c7s: null,
   previewOpen: false,
@@ -325,6 +329,218 @@ const PLUGIN_SHORT_NAMES = {
   'style-local': 'Style',
 };
 
+function getActiveAgent() {
+  return state.agents.find((a) => a.id === state.selectedAgentId && a.available)
+    || state.agents.find((a) => a.available)
+    || null;
+}
+
+function renderAgentUi() {
+  const select = $('agentSelect');
+  const dot = $('aiAgentDot');
+  const active = getActiveAgent();
+  if (active && state.selectedAgentId !== active.id) {
+    state.selectedAgentId = active.id;
+  }
+
+  if (select) {
+    if (!state.agents.length) {
+      select.innerHTML = '<option value="">正在检测本机 Agent…</option>';
+    } else {
+      select.innerHTML = state.agents.map((a) => {
+        const label = a.available ? a.name : `${a.name}（未安装）`;
+        const selected = active && a.id === active.id ? 'selected' : '';
+        const disabled = a.available ? '' : 'disabled';
+        return `<option value="${esc(a.id)}" ${selected} ${disabled}>${esc(label)}</option>`;
+      }).join('');
+      if (!active) {
+        select.innerHTML = `<option value="" selected>未检测到本机 Agent</option>${select.innerHTML}`;
+      }
+    }
+  }
+  if (dot) {
+    dot.classList.toggle('ok', Boolean(active));
+  }
+
+  const box = $('aiMessages');
+  if (box && box.children.length === 0 && state.agents.length > 0) {
+    if (active) {
+      box.innerHTML = `
+        <div class="ai-msg">
+          <div class="ai-msg-head">${esc(active.name)} · 本机零配置就绪</div>
+          <div class="ai-msg-body">已自动复用你本机已登录的 ${esc(active.name)}，无需填写 API Key。直接输入改稿要求或点击上方快捷指令即可开始。</div>
+        </div>`;
+    } else {
+      const hints = state.agents.map((a) => `<code>${esc(a.installHint)}</code>`).join('');
+      box.innerHTML = `
+        <div class="ai-empty">
+          <strong>未检测到本机 CLI Agent</strong><br/>
+          CDE 采用零配置模式（参考 Orca），直接复用本机已登录的 CLI。安装任意一个后点击右上角「重新检测」即可：
+          ${hints}
+        </div>`;
+    }
+  }
+  updateStatusBar();
+}
+
+async function loadAgents() {
+  try {
+    const resp = await fetch('/api/agents');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.agents = Array.isArray(data.agents) ? data.agents : [];
+    const saved = localStorage.getItem('cde.agentId') || '';
+    const savedOk = state.agents.find((a) => a.id === saved && a.available);
+    state.selectedAgentId = savedOk ? savedOk.id : (data.defaultAgentId || '');
+  } catch {
+    state.agents = [];
+  }
+  renderAgentUi();
+}
+
+async function runAgentChat(promptText) {
+  const prompt = String(promptText || '').trim();
+  if (!prompt) return;
+
+  const active = getActiveAgent();
+  if (!active) {
+    showToast('未检测到本机 CLI Agent，请先安装 Claude / Codex / Gemini / OpenCode');
+    return;
+  }
+
+  const box = $('aiMessages');
+  // Clear initial welcome banner once user starts chatting
+  if (box.querySelector('.ai-empty')) box.innerHTML = '';
+
+  const u = document.createElement('div');
+  u.className = 'ai-msg user';
+  u.innerHTML = `<div class="ai-msg-body">${esc(prompt)}</div>`;
+  box.appendChild(u);
+
+  const a = document.createElement('div');
+  a.className = 'ai-msg';
+  a.innerHTML = `<div class="ai-msg-head">${esc(active.name)}</div><div class="ai-msg-body">思考中…</div>`;
+  box.appendChild(a);
+  box.scrollTop = box.scrollHeight;
+
+  const bodyEl = a.querySelector('.ai-msg-body');
+  const sendBtn = $('btnAiSend');
+  const abortCtrl = new AbortController();
+  state.agentStreaming = true;
+  state.agentAbortCtrl = abortCtrl;
+  if (sendBtn) sendBtn.textContent = '停止';
+
+  let fullReply = '';
+  let hasError = false;
+
+  try {
+    const resp = await fetch('/api/agent/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agentId: active.id,
+        prompt,
+        title: $('titleInput').value || state.activeTitle || '',
+        content: $('editor').value || '',
+        includeStyle: true,
+      }),
+      signal: abortCtrl.signal,
+    });
+
+    if (!resp.ok || !resp.body) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || `请求失败（HTTP ${resp.status}）`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const blocks = buf.split('\n\n');
+      buf = blocks.pop() || '';
+      for (const block of blocks) {
+        const lines = block.split('\n');
+        let evName = 'message';
+        let dataLine = '';
+        for (const line of lines) {
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+        }
+        if (!dataLine) continue;
+        let parsed = null;
+        try { parsed = JSON.parse(dataLine); } catch { continue; }
+        if (evName === 'chunk' && parsed?.text) {
+          fullReply += parsed.text;
+          bodyEl.textContent = fullReply;
+          box.scrollTop = box.scrollHeight;
+        } else if (evName === 'error') {
+          hasError = true;
+          a.classList.add('err');
+          bodyEl.textContent = parsed?.message || 'Agent 执行失败';
+        }
+      }
+    }
+
+    if (!hasError && !fullReply.trim()) {
+      bodyEl.textContent = '（无输出）';
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      if (!fullReply.trim()) bodyEl.textContent = '已停止生成';
+    } else {
+      hasError = true;
+      a.classList.add('err');
+      bodyEl.textContent = err?.message || 'Agent 调用失败';
+    }
+  } finally {
+    state.agentStreaming = false;
+    state.agentAbortCtrl = null;
+    if (sendBtn) sendBtn.textContent = '发送';
+    if (!hasError && fullReply.trim()) {
+      const actions = document.createElement('div');
+      actions.className = 'ai-msg-actions';
+      actions.innerHTML = `
+        <button class="ai-act-btn" data-act="copy" type="button">复制</button>
+        <button class="ai-act-btn" data-act="insert" type="button">插入光标处</button>
+        <button class="ai-act-btn" data-act="replace" type="button">替换全文</button>`;
+      actions.querySelector('[data-act="copy"]').addEventListener('click', async () => {
+        const ok = await copyPlainText(fullReply.trim());
+        showToast(ok ? '已复制回复' : '复制失败');
+      });
+      actions.querySelector('[data-act="insert"]').addEventListener('click', () => {
+        if (state.isFixture) { showToast('基准样本为只读'); return; }
+        const text = `\n${fullReply.trim()}\n`;
+        if (liveEditor?.insertText) liveEditor.insertText(text, null);
+        else {
+          $('editor').value = `${$('editor').value}${text}`;
+          renderPreview();
+          updateStatusBar();
+          scheduleSave();
+        }
+        showToast('已插入到编辑器');
+      });
+      actions.querySelector('[data-act="replace"]').addEventListener('click', () => {
+        if (state.isFixture) { showToast('基准样本为只读'); return; }
+        const next = fullReply.trim();
+        $('editor').value = next;
+        if (liveEditor) {
+          liveEditor.setValue(next, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: state.assetBaseUrl });
+        }
+        renderPreview();
+        updateStatusBar();
+        scheduleSave();
+        showToast('已替换全文（可 Ctrl+Z 撤销）');
+      });
+      a.appendChild(actions);
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+}
+
 function updateStatusBar() {
   const raw = $('editor').value || '';
   const words = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
@@ -334,24 +550,28 @@ function updateStatusBar() {
   $('sbReadTime').textContent = `${mins} 分钟`;
   $('sbImages').textContent = `${imgs} 图`;
 
-  $('sbPlugins').innerHTML = state.plugins.map((p) => {
-    const coseOnline = p.id === 'doocs-cose' && state.publish.coseConnected;
-    const status = coseOnline ? 'online' : p.status;
-    const ok = status === 'online' || status === 'ready';
-    const warn = status === 'standby';
-    const short = PLUGIN_SHORT_NAMES[p.id] || p.name || p.id;
-    return `<button class="sb-plug" data-go-plugins="1" type="button"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${esc(short)}</button>`;
-  }).join('');
+  const activeAgent = getActiveAgent();
+  const agentBtnHtml = `<button class="sb-plug sb-agent" id="sbAgent" type="button" title="点击打开本地 Agent 面板 (Ctrl+J)"><i class="sb-dot ${activeAgent ? 'ok' : ''}"></i>${esc(activeAgent ? activeAgent.name : '未检测到 Agent')}</button>`;
+  const otherPluginsHtml = state.plugins
+    .filter((p) => p.id !== 'agent-gemini')
+    .map((p) => {
+      const coseOnline = p.id === 'doocs-cose' && state.publish.coseConnected;
+      const status = coseOnline ? 'online' : p.status;
+      const ok = status === 'online' || status === 'ready';
+      const warn = status === 'standby';
+      const short = PLUGIN_SHORT_NAMES[p.id] || p.name || p.id;
+      return `<button class="sb-plug" data-go-plugins="1" type="button"><i class="sb-dot ${ok ? 'ok' : (warn ? 'warn' : '')}"></i>${esc(short)}</button>`;
+    }).join('');
+  $('sbPlugins').innerHTML = agentBtnHtml + otherPluginsHtml;
+  $('sbAgent')?.addEventListener('click', () => toggleAi(true));
   $('sbPlugins').querySelectorAll('[data-go-plugins]').forEach((b) => {
     b.addEventListener('click', () => switchView('plugins'));
   });
 
-  $('aiCtxPre').textContent = JSON.stringify({
-    article: state.activeSlug,
-    title: state.activeTitle,
-    words,
-    images: imgs,
-  }, null, 2);
+  if ($('aiCtxSummary')) {
+    const t = ($('titleInput').value || state.activeTitle || '未命名稿件').trim();
+    $('aiCtxSummary').textContent = `当前稿件：${t} · ${fmtNum(words)} 字`;
+  }
 }
 
 function switchView(view) {
@@ -1276,7 +1496,12 @@ function toggleAi(force) {
   const next = typeof force === 'boolean' ? force : !$('aiDrawer').classList.contains('open');
   $('aiDrawer').classList.toggle('open', next);
   $('aiDrawer').setAttribute('aria-hidden', String(!next));
-  if (next) { updateStatusBar(); $('aiInput').focus(); }
+  $('btnToggleAgent')?.classList.toggle('on', next);
+  if (next) {
+    updateStatusBar();
+    if (!state.agents.length) loadAgents();
+    $('aiInput').focus();
+  }
 }
 
 /* Zed Command Palette */
@@ -2287,8 +2512,24 @@ function bindEvents() {
 
   $('cmdBtn').addEventListener('click', openPalette);
   $('sbCmd').addEventListener('click', openPalette);
-  $('aiBtn').addEventListener('click', () => toggleAi());
+  $('btnToggleAgent')?.addEventListener('click', () => toggleAi());
   $('btnCloseAi').addEventListener('click', () => toggleAi(false));
+  $('agentSelect')?.addEventListener('change', (e) => {
+    state.selectedAgentId = e.target.value;
+    try { localStorage.setItem('cde.agentId', state.selectedAgentId); } catch { /* ignore */ }
+    renderAgentUi();
+  });
+  $('btnRefreshAgents')?.addEventListener('click', async () => {
+    await loadAgents();
+    const active = getActiveAgent();
+    showToast(active ? `已检测到 ${active.name}` : '未检测到本机 CLI Agent');
+  });
+  document.querySelectorAll('.ai-chip[data-ai-prompt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (state.agentStreaming) return;
+      runAgentChat(btn.dataset.aiPrompt);
+    });
+  });
 
   $('btnNewFolder')?.addEventListener('click', () => openFolderModal({ mode: 'create', parent: '' }));
   $('btnNewArticle').addEventListener('click', () => createArticle(''));
@@ -2419,18 +2660,20 @@ function bindEvents() {
 
   $('aiForm').addEventListener('submit', (e) => {
     e.preventDefault();
+    if (state.agentStreaming) {
+      state.agentAbortCtrl?.abort();
+      return;
+    }
     const prompt = $('aiInput').value.trim();
     if (!prompt) return;
     $('aiInput').value = '';
-    const u = document.createElement('div');
-    u.className = 'ai-msg user';
-    u.textContent = prompt;
-    $('aiMessages').appendChild(u);
-    const a = document.createElement('div');
-    a.className = 'ai-msg';
-    a.textContent = '已捕获上下文；下一步接入本机 Gemini CLI 流式输出。';
-    $('aiMessages').appendChild(a);
-    $('aiMessages').scrollTop = $('aiMessages').scrollHeight;
+    runAgentChat(prompt);
+  });
+  $('aiInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      $('aiForm').requestSubmit();
+    }
   });
 
   $('newArticleMask').addEventListener('click', (e) => { if (e.target === $('newArticleMask')) closeNewArticleModal(); });
@@ -2546,4 +2789,4 @@ function initPaneResizers() {
 
 bindEvents();
 initPaneResizers();
-Promise.all([loadPlugins(), loadProtocols(), loadArticles(), loadC7s()]);
+Promise.all([loadPlugins(), loadAgents(), loadProtocols(), loadArticles(), loadC7s()]);

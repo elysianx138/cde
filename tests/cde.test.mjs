@@ -49,6 +49,15 @@ import {
   safePublicThumb,
 } from '../public/cose-bridge.js';
 import {
+  AGENT_CATALOG,
+  buildCreatorPrompt,
+  discoverLocalAgents,
+  findExecutable,
+  quoteWinCmdArg,
+  spawnLocalAgent,
+  stripAnsi,
+} from '../agent-runner.mjs';
+import {
   normalizeArticleStatus,
   parseFrontmatter,
   serializeFrontmatter,
@@ -180,6 +189,7 @@ test('package.json maintains zero external dependencies', () => {
 
 test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'agent-runner.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'frontmatter.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
@@ -326,6 +336,15 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.equal(readDemo.status, 'archived');
     assert.equal(readDemo.publishedCount, 2);
     assert.ok(!readDemo.content.startsWith('---'), 'GET article content must return clean prose body without raw YAML header');
+
+    // Local CLI agent discovery endpoint
+    const agentsResp = await rawGet(port, '/api/agents');
+    assert.equal(agentsResp.status, 200);
+    const agentsJson = JSON.parse(agentsResp.body);
+    assert.ok(Array.isArray(agentsJson.agents) && agentsJson.agents.length >= 4);
+
+    // Empty prompt rejected with 400
+    assert.equal((await rawRequest(port, 'POST', '/api/agent/chat', { prompt: '   ' })).status, 400);
 
     // Declarative protocol registry & built-in Acid Test fixture endpoints
     const protos = await rawGet(port, '/api/protocols');
@@ -1158,6 +1177,10 @@ test('desktop/publisher-core.mjs validates all 9 domestic protocols and generate
     deskPkg.build.extraResources.some((r) => r.from === '../assets' && r.to === 'kernel/assets'),
     'desktop/package.json extraResources must bundle ../assets to kernel/assets',
   );
+  assert.ok(
+    deskPkg.build.extraResources.some((r) => r.from === '../agent-runner.mjs' && r.to === 'kernel/agent-runner.mjs'),
+    'desktop/package.json extraResources must bundle ../agent-runner.mjs to kernel/agent-runner.mjs',
+  );
 });
 
 test('desktop/splash.mjs loads mascot assets and renders safe splash and error recovery screens', () => {
@@ -1320,6 +1343,57 @@ test('frontmatter.js parses, serializes, preserves custom Obsidian properties, a
   const ast = parseMarkdownAst(raw);
   assert.equal(ast[0].type, 'heading', 'parseMarkdownAst must strip YAML Frontmatter before parsing blocks');
   assert.equal(ast[0].children[0].value, '深度写作');
+});
+
+test('agent-runner.mjs discovers local CLI agents safely without shell injection and builds clean creator prompts', async () => {
+  assert.ok(AGENT_CATALOG.length >= 4);
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'cde agents '));
+  try {
+    const winStub = path.join(tmpBin, 'claude.cmd');
+    fs.writeFileSync(winStub, '@echo off\r\nmore\r\n', 'utf8');
+    const foundWin = findExecutable('claude', { env: { PATH: tmpBin }, platform: 'win32' });
+    assert.equal(foundWin, winStub);
+    assert.equal(findExecutable('claude;whoami', { env: { PATH: tmpBin }, platform: 'win32' }), null, 'must reject unsafe command names');
+
+    const disc = discoverLocalAgents({ env: { PATH: tmpBin }, platform: 'win32' });
+    assert.equal(disc.defaultAgentId, 'claude');
+    assert.equal(disc.agents.find((a) => a.id === 'claude').available, true);
+    assert.equal(disc.agents.find((a) => a.id === 'codex').available, false);
+
+    assert.equal(stripAnsi('\x1b[32mhello\x1b[0m'), 'hello');
+    assert.equal(quoteWinCmdArg(''), '""');
+    assert.equal(quoteWinCmdArg('a b'), '"a b"');
+
+    // On Windows, verify spawning a .cmd inside a path containing spaces succeeds and receives stdin
+    if (process.platform === 'win32') {
+      const { child } = spawnLocalAgent({
+        agentId: 'claude',
+        prompt: 'hello-from-stdin\r\n',
+        cwd: tmpBin,
+        env: { ...process.env, PATH: `${tmpBin};${process.env.PATH || ''}` },
+        platform: 'win32',
+      });
+      const out = await new Promise((resolve, reject) => {
+        let buf = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (d) => { buf += d; });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, buf }));
+      });
+      assert.equal(out.code, 0, 'Windows .cmd inside space-containing path must exit 0');
+      assert.ok(out.buf.includes('hello-from-stdin'), 'stdin must reach spawned .cmd');
+    }
+
+    const fullPrompt = buildCreatorPrompt({
+      prompt: '润色第一段',
+      articleTitle: '测试标题',
+      articleContent: '正文内容',
+      stylePreview: '克制清晰',
+    });
+    assert.ok(fullPrompt.includes('测试标题') && fullPrompt.includes('正文内容') && fullPrompt.includes('克制清晰') && fullPrompt.includes('润色第一段'));
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {
