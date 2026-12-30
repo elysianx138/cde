@@ -197,8 +197,9 @@
                       </button>
                       <div class="agent-picker-anchor" id="agentPickerAnchor">
                         <button class="agent-picker-trigger" id="btnAgentPicker" type="button" aria-haspopup="dialog" aria-expanded="false">
-                          <span class="ai-agent-dot" id="aiAgentDot"></span>
+                          <span class="apt-brand" id="agentPickerBrand" aria-hidden="true"></span>
                           <span class="apt-name" id="agentPickerLabel">检测中…</span>
+                          <span class="apt-effort" id="agentPickerEffort" hidden></span>
                           <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                         </button>
                         <!-- Orca-style Agent & Model Picker Popover -->
@@ -214,6 +215,7 @@
                             <div class="ap-rail" id="agentProviderRail" role="tablist" aria-label="智能体引擎"></div>
                             <div class="ap-list" id="agentPickerList"></div>
                           </div>
+                          <div class="ap-effort-bar" id="agentEffortBar" hidden></div>
                         </div>
                       </div>
                     </div>

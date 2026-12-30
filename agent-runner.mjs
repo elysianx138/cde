@@ -28,12 +28,13 @@ export const AGENT_CATALOG = Object.freeze([
     cmd: 'claude',
     args: ['-p', '--output-format', 'text'],
     modelFlag: '--model',
+    effortFlag: '--effort',
     loginHint: 'claude',
     installHint: 'npm i -g @anthropic-ai/claude-code',
     fallbackModels: [
-      { id: 'sonnet', label: 'Claude Sonnet (alias)' },
-      { id: 'opus', label: 'Claude Opus (alias)' },
-      { id: 'haiku', label: 'Claude Haiku (alias)' },
+      { id: 'sonnet', label: 'Claude Sonnet', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' },
+      { id: 'opus', label: 'Claude Opus', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' },
+      { id: 'haiku', label: 'Claude Haiku', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
     ],
   },
   {
@@ -69,15 +70,66 @@ export const AGENT_CATALOG = Object.freeze([
   },
 ]);
 
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+
+export function sanitizeEffort(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return VALID_EFFORTS.has(s) ? s : '';
+}
+
+function sortEfforts(list) {
+  const uniq = Array.from(new Set(list.map(sanitizeEffort).filter(Boolean)));
+  return uniq.sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b));
+}
+
+export function groupAgyModels(rawModels) {
+  const families = new Map();
+  const order = [];
+  for (const item of rawModels || []) {
+    const id = sanitizeModelId(item?.id);
+    if (!id) continue;
+    const label = String(item?.label || id).trim();
+    const idMatch = id.match(/^(.+)-(low|medium|high|xhigh|max)$/i);
+    const labelMatch = label.match(/^(.+?)\s*\((Low|Medium|High|XHigh|Max)\)$/i);
+    if (idMatch && labelMatch) {
+      const baseId = idMatch[1];
+      const eff = sanitizeEffort(idMatch[2]);
+      const baseLabel = labelMatch[1].trim();
+      if (!families.has(baseId)) {
+        const entry = { id: baseId, label: baseLabel, efforts: [], effortModels: {}, defaultEffort: 'medium' };
+        families.set(baseId, entry);
+        order.push(entry);
+      }
+      const entry = families.get(baseId);
+      if (eff) {
+        entry.effortModels[eff] = id;
+        if (!entry.efforts.includes(eff)) entry.efforts.push(eff);
+      }
+    } else if (!families.has(id)) {
+      const entry = { id, label, efforts: [], effortModels: null, defaultEffort: '' };
+      families.set(id, entry);
+      order.push(entry);
+    }
+  }
+  for (const entry of order) {
+    if (entry.efforts.length) {
+      entry.efforts = sortEfforts(entry.efforts);
+      entry.defaultEffort = entry.efforts.includes('medium') ? 'medium' : entry.efforts[0];
+    }
+  }
+  return order;
+}
+
 export function readLocalConfiguredModels(agentId, { homeDir = os.homedir() } = {}) {
   if (!homeDir) return [];
   const seen = new Set();
   const out = [];
-  const push = (rawId, rawLabel) => {
+  const push = (rawId, rawLabel, extra = {}) => {
     const id = sanitizeModelId(rawId);
     if (!id || seen.has(id)) return;
     seen.add(id);
-    out.push({ id, label: String(rawLabel || '').trim() || id });
+    out.push({ id, label: String(rawLabel || '').trim() || id, ...extra });
   };
 
   if (agentId === 'codex') {
@@ -87,7 +139,15 @@ export function readLocalConfiguredModels(agentId, { homeDir = os.homedir() } = 
       const list = Array.isArray(data?.models) ? data.models : [];
       for (const m of list) {
         if (m?.visibility === 'hide') continue;
-        push(m?.slug || m?.id, m?.display_name || m?.name || m?.slug);
+        const rawEfforts = Array.isArray(m?.supported_reasoning_levels)
+          ? m.supported_reasoning_levels.map((x) => (typeof x === 'string' ? x : x?.effort))
+          : [];
+        const efforts = sortEfforts(rawEfforts);
+        const defEff = sanitizeEffort(m?.default_reasoning_level) || (efforts.includes('medium') ? 'medium' : (efforts[0] || ''));
+        push(m?.slug || m?.id, m?.display_name || m?.name || m?.slug, {
+          efforts,
+          defaultEffort: defEff,
+        });
       }
     } catch { /* no cache file */ }
 
@@ -95,7 +155,7 @@ export function readLocalConfiguredModels(agentId, { homeDir = os.homedir() } = 
     try {
       const toml = fs.readFileSync(cfgFile, 'utf8');
       const m = toml.match(/^\s*model\s*=\s*"([^"]+)"/m);
-      if (m) push(m[1], m[1]);
+      if (m) push(m[1], m[1], { efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' });
     } catch { /* no config.toml */ }
     return out;
   }
@@ -104,7 +164,9 @@ export function readLocalConfiguredModels(agentId, { homeDir = os.homedir() } = 
     const cfgFile = path.join(homeDir, '.claude', 'settings.json');
     try {
       const j = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
-      if (typeof j?.model === 'string') push(j.model, j.model);
+      if (typeof j?.model === 'string') {
+        push(j.model, j.model, { efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' });
+      }
     } catch { /* ignore */ }
     return out;
   }
@@ -129,23 +191,49 @@ export function sanitizeModelId(raw) {
   return s;
 }
 
-export function buildAgentSpawnArgs(spec, rawModel = '') {
+export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '') {
   const base = Array.isArray(spec?.args) ? [...spec.args] : [];
   const model = sanitizeModelId(rawModel);
-  if (!model || !spec?.modelFlag) return base;
+  const effort = sanitizeEffort(rawEffort);
 
-  if (spec.id === 'codex') {
-    // `codex exec -m <model> -` (model flag must precede stdin `-`)
+  if (spec?.id === 'codex') {
+    // `codex exec -m <model> -c model_reasoning_effort="<effort>" -`
+    const extra = [];
+    if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
+    if (effort) extra.push('-c', `model_reasoning_effort="${effort}"`);
+    if (!extra.length) return base;
     const dashIdx = base.lastIndexOf('-');
     if (dashIdx >= 0) {
-      base.splice(dashIdx, 0, spec.modelFlag, model);
+      base.splice(dashIdx, 0, ...extra);
       return base;
     }
+    return [...base, ...extra];
   }
-  if (spec.id === 'gemini') {
-    return [spec.modelFlag, model, ...base];
+
+  if (spec?.id === 'gemini') {
+    return model && spec.modelFlag ? [spec.modelFlag, model, ...base] : base;
   }
-  return [...base, spec.modelFlag, model];
+
+  if (spec?.id === 'claude') {
+    const extra = [];
+    if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
+    if (effort && spec.effortFlag) extra.push(spec.effortFlag, effort);
+    return [...base, ...extra];
+  }
+
+  if (spec?.id === 'agy') {
+    const extra = [];
+    if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
+    if (effort && !/-(low|medium|high|xhigh|max)$/i.test(model)) {
+      extra.push('--effort', effort);
+    }
+    return [...base, ...extra];
+  }
+
+  if (model && spec?.modelFlag) {
+    return [...base, spec.modelFlag, model];
+  }
+  return base;
 }
 
 export function parseAgentModelsOutput(agentId, stdoutText) {
@@ -188,7 +276,7 @@ export function parseAgentModelsOutput(agentId, stdoutText) {
       }
     }
   }
-  return out;
+  return agentId === 'agy' ? groupAgyModels(out) : out;
 }
 
 export function classifyAgentError(agent, stderrText, exitCode) {
@@ -453,6 +541,7 @@ export function buildCreatorPrompt({
   articleTitle = '',
   articleContent = '',
   stylePreview = '',
+  history = [],
 }) {
   const userAsk = String(prompt || '').trim();
   const title = String(articleTitle || '').trim();
@@ -469,6 +558,19 @@ export function buildCreatorPrompt({
   }
   if (title || body) {
     sections.push(`【当前稿件】\n标题：${title || '未命名稿件'}\n\n${body}`);
+  }
+  if (Array.isArray(history) && history.length) {
+    const recent = history
+      .slice(-8)
+      .map((m) => {
+        const role = m?.role === 'assistant' ? '编辑助手' : '创作者';
+        const text = String(m?.content || '').trim().slice(0, 3000);
+        return text ? `${role}：${text}` : '';
+      })
+      .filter(Boolean);
+    if (recent.length) {
+      sections.push(`【本轮对话历史】\n${recent.join('\n\n')}`);
+    }
   }
   sections.push(`【创作者指令】\n${userAsk}`);
 
@@ -506,6 +608,7 @@ export function killProcessTree(child, platform = process.platform) {
 export function spawnLocalAgent({
   agentId,
   model = '',
+  effort = '',
   prompt,
   cwd,
   env = process.env,
@@ -523,7 +626,7 @@ export function spawnLocalAgent({
     throw new Error(`Invalid executable path for ${spec.name}`);
   }
 
-  const finalArgs = buildAgentSpawnArgs(spec, model);
+  const finalArgs = buildAgentSpawnArgs(spec, model, effort);
   const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(execPath);
   let child;
   if (isWinBatch) {

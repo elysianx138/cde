@@ -1079,6 +1079,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 503, { error: '未检测到本机 CLI Agent（支持 Antigravity / Claude Code / Codex / Gemini / OpenCode）' });
       }
       const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
+      const requestedEffort = typeof payload.effort === 'string' ? payload.effort.trim() : '';
+      const history = Array.isArray(payload.history) ? payload.history.slice(-10) : [];
 
       let stylePreview = '';
       if (payload.includeStyle !== false) {
@@ -1091,6 +1093,7 @@ const server = http.createServer(async (req, res) => {
         articleTitle: payload.title || '',
         articleContent: payload.content || '',
         stylePreview,
+        history,
       });
 
       let spawned;
@@ -1098,6 +1101,7 @@ const server = http.createServer(async (req, res) => {
         spawned = spawnLocalAgent({
           agentId,
           model: requestedModel,
+          effort: requestedEffort,
           prompt: fullPrompt,
           cwd: fs.existsSync(ARTICLES_DIR) ? ARTICLES_DIR : WORKSPACE_ROOT,
         });

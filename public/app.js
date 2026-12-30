@@ -64,6 +64,13 @@ const state = {
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch { return {}; }
   })(),
+  selectedEffortByKey: (() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('cde.agentEfforts') || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
+  })(),
+  agentHistory: [],
   agentModelsLoading: new Set(),
   agentOpen: localStorage.getItem('cde.agentOpen') !== 'false',
   agentSide: localStorage.getItem('cde.agentSide') === 'left' ? 'left' : 'right',
@@ -347,15 +354,34 @@ const STOP_SVG = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="
 const CHECK_SVG = '<svg class="ap-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>';
 
 const AGENT_PROVIDER_ICONS = {
-  agy: '<svg viewBox="0 0 24 24"><path d="M5 19 12 4l7 15"/><path d="M8.5 14.5c2.2-1.8 4.8-1.8 7 0"/></svg>',
-  claude: '<svg viewBox="0 0 24 24"><path d="M12 3v18M4.5 7.5l15 9M19.5 7.5l-15 9"/></svg>',
-  codex: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M9.5 9.5 7 12l2.5 2.5M14.5 9.5 17 12l-2.5 2.5"/></svg>',
-  gemini: '<svg viewBox="0 0 24 24"><path d="M12 3c1.6 4.8 4.2 7.4 9 9-4.8 1.6-7.4 4.2-9 9-1.6-4.8-4.2-7.4-9-9 4.8-1.6 7.4-4.2 9-9Z"/></svg>',
-  opencode: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="m8.5 10 2.5 2-2.5 2M13 14h3"/></svg>',
+  // Antigravity colorful A-arc brand mark
+  agy: '<svg viewBox="0 0 24 24" fill="none"><defs><linearGradient id="cdeAgyG" x1="4" y1="20" x2="20" y2="4" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#3B82F6"/><stop offset="55%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs><path d="M5.2 19.2c2.1-5.2 4.3-11.2 6.8-14.4 2.5 3.2 4.7 9.2 6.8 14.4-2.2-2.7-4.5-4.1-6.8-4.1s-4.6 1.4-6.8 4.1Z" fill="url(#cdeAgyG)"/></svg>',
+  // Anthropic Claude warm coral starburst
+  claude: '<svg viewBox="0 0 24 24" fill="none"><g stroke="#D97757" stroke-width="2.1" stroke-linecap="round"><path d="M12 3.2v17.6"/><path d="M3.2 12h17.6"/><path d="M5.8 5.8l12.4 12.4"/><path d="M18.2 5.8 5.8 18.2"/><path d="M8.6 3.8l6.8 16.4"/><path d="M15.4 3.8 8.6 20.2"/></g></svg>',
+  // OpenAI / Codex geometric knot
+  codex: '<svg viewBox="0 0 24 24" fill="none"><g stroke="#1D1D1F" stroke-width="1.65" stroke-linejoin="round"><path d="M12 3.4a4.2 4.2 0 0 1 3.7 2.2 4.2 4.2 0 0 1 4.8 4.7 4.2 4.2 0 0 1-1.1 5.1 4.2 4.2 0 0 1-3.7 5.2 4.2 4.2 0 0 1-4.8-1.5 4.2 4.2 0 0 1-5.6-3.7 4.2 4.2 0 0 1 1.1-5.1A4.2 4.2 0 0 1 12 3.4Z"/><circle cx="12" cy="12" r="2.6"/></g></svg>',
+  // Google Gemini 4-point gradient star
+  gemini: '<svg viewBox="0 0 24 24" fill="none"><defs><linearGradient id="cdeGemG" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285F4"/><stop offset="100%" stop-color="#9B72CB"/></linearGradient></defs><path d="M12 2.5c1.8 5.4 4.1 7.7 9.5 9.5-5.4 1.8-7.7 4.1-9.5 9.5-1.8-5.4-4.1-7.7-9.5-9.5 5.4-1.8 7.7-4.1 9.5-9.5Z" fill="url(#cdeGemG)"/></svg>',
+  // OpenCode dark terminal badge
+  opencode: '<svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="4" fill="#1D1D1F"/><path d="m8 9.5 3 2.5-3 2.5M12.8 14.5H16" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+const EFFORT_SHORT_LABELS = {
+  low: 'Low',
+  medium: 'Med',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Max+',
 };
 
 function saveSelectedModels() {
   try { localStorage.setItem('cde.agentModels', JSON.stringify(state.selectedModelByAgent)); } catch { /* ignore */ }
+}
+
+function saveSelectedEfforts() {
+  try { localStorage.setItem('cde.agentEfforts', JSON.stringify(state.selectedEffortByKey)); } catch { /* ignore */ }
 }
 
 function getActiveAgent() {
@@ -373,6 +399,24 @@ function getActiveModel(agent = getActiveAgent()) {
   return models[0] || null;
 }
 
+function getActiveEffort(agent = getActiveAgent(), model = getActiveModel(agent)) {
+  if (!agent || !model || !Array.isArray(model.efforts) || !model.efforts.length) return '';
+  const key = `${agent.id}:${model.id}`;
+  const saved = state.selectedEffortByKey[key];
+  if (saved && model.efforts.includes(saved)) return saved;
+  return (model.defaultEffort && model.efforts.includes(model.defaultEffort))
+    ? model.defaultEffort
+    : model.efforts[0];
+}
+
+function resolveWireModelId(agent, model, effort) {
+  if (!model) return '';
+  if (model.effortModels && effort && model.effortModels[effort]) {
+    return model.effortModels[effort];
+  }
+  return model.id || '';
+}
+
 function closeAgentPopover() {
   if ($('agentPopover')) $('agentPopover').hidden = true;
   $('btnAgentPicker')?.setAttribute('aria-expanded', 'false');
@@ -381,10 +425,12 @@ function closeAgentPopover() {
 function renderAgentPopover() {
   const rail = $('agentProviderRail');
   const list = $('agentPickerList');
+  const effBar = $('agentEffortBar');
   if (!rail || !list) return;
 
   const active = getActiveAgent();
   const activeModel = getActiveModel(active);
+  const activeEffort = getActiveEffort(active, activeModel);
   if (!state.agentProviderFilter || !state.agents.some((a) => a.id === state.agentProviderFilter)) {
     state.agentProviderFilter = active?.id || state.agents[0]?.id || 'agy';
   }
@@ -454,6 +500,40 @@ function renderAgentPopover() {
       renderAgentUi();
     });
   });
+
+  // Real reasoning effort stepper (only shown when the active model supports multiple effort levels)
+  if (effBar) {
+    const efforts = Array.isArray(activeModel?.efforts) ? activeModel.efforts : [];
+    if (active && efforts.length > 1) {
+      const curIdx = Math.max(0, efforts.indexOf(activeEffort));
+      effBar.hidden = false;
+      effBar.innerHTML = `
+        <span class="ap-effort-label">${esc(EFFORT_SHORT_LABELS[activeEffort] || activeEffort)}</span>
+        <div class="ap-effort-track" role="radiogroup" aria-label="推理强度">
+          ${efforts.map((lv, idx) => `
+            <button
+              class="ap-effort-dot ${idx < curIdx ? 'filled' : ''} ${idx === curIdx ? 'active' : ''}"
+              data-pick-effort="${esc(lv)}"
+              type="button"
+              role="radio"
+              aria-checked="${idx === curIdx ? 'true' : 'false'}"
+              title="推理强度：${esc(EFFORT_SHORT_LABELS[lv] || lv)}"
+            ></button>`).join('')}
+        </div>`;
+      effBar.querySelectorAll('[data-pick-effort]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const key = `${active.id}:${activeModel.id}`;
+          state.selectedEffortByKey[key] = btn.dataset.pickEffort;
+          saveSelectedEfforts();
+          renderAgentUi();
+        });
+      });
+    } else {
+      effBar.hidden = true;
+      effBar.innerHTML = '';
+    }
+  }
 }
 
 function renderAgentsConfigView() {
@@ -606,6 +686,7 @@ function pickComposerMenuItem(index) {
       input.value = '';
       $('aiMessages').innerHTML = '';
       state.attachedRefs = [];
+      state.agentHistory = [];
       renderAttachedRefs();
       return;
     }
@@ -625,20 +706,30 @@ function pickComposerMenuItem(index) {
 }
 
 function renderAgentUi() {
-  const dot = $('aiAgentDot');
   const active = getActiveAgent();
   if (active && state.selectedAgentId !== active.id) {
     state.selectedAgentId = active.id;
   }
+  const activeModel = getActiveModel(active);
+  const activeEffort = getActiveEffort(active, activeModel);
 
+  if ($('agentPickerBrand')) {
+    $('agentPickerBrand').innerHTML = active
+      ? (AGENT_PROVIDER_ICONS[active.id] || '')
+      : '<span class="ai-agent-dot"></span>';
+  }
   if ($('agentPickerLabel')) {
-    const activeModel = getActiveModel(active);
     $('agentPickerLabel').textContent = active
       ? (activeModel?.label || active.name)
       : '未检测到智能体';
   }
-  if (dot) {
-    dot.classList.toggle('ok', Boolean(active));
+  if ($('agentPickerEffort')) {
+    if (active && activeEffort) {
+      $('agentPickerEffort').textContent = EFFORT_SHORT_LABELS[activeEffort] || activeEffort;
+      $('agentPickerEffort').hidden = false;
+    } else {
+      $('agentPickerEffort').hidden = true;
+    }
   }
   renderAgentPopover();
   if (state.view === 'agents') renderAgentsConfigView();
@@ -720,7 +811,10 @@ async function runAgentChat(promptText) {
     return;
   }
   const activeModel = getActiveModel(active);
-  const headLabel = activeModel && activeModel.id ? `${active.name} · ${activeModel.label}` : active.name;
+  const activeEffort = getActiveEffort(active, activeModel);
+  const wireModelId = resolveWireModelId(active, activeModel, activeEffort);
+  const effTag = activeEffort ? ` · ${EFFORT_SHORT_LABELS[activeEffort] || activeEffort}` : '';
+  const headLabel = activeModel && activeModel.id ? `${active.name} · ${activeModel.label}${effTag}` : active.name;
 
   const box = $('aiMessages');
   // Clear initial welcome banner once user starts chatting
@@ -774,8 +868,10 @@ async function runAgentChat(promptText) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         agentId: active.id,
-        model: activeModel?.id || '',
+        model: wireModelId,
+        effort: activeEffort,
         prompt: finalPrompt,
+        history: state.agentHistory.slice(-8),
         title: $('titleInput').value || state.activeTitle || '',
         content: $('editor').value || '',
         includeStyle: true,
@@ -826,6 +922,10 @@ async function runAgentChat(promptText) {
 
     if (!hasError && !fullReply.trim()) {
       bodyEl.textContent = '（无输出）';
+    } else if (!hasError && fullReply.trim()) {
+      state.agentHistory.push({ role: 'user', content: prompt });
+      state.agentHistory.push({ role: 'assistant', content: fullReply.trim() });
+      if (state.agentHistory.length > 16) state.agentHistory = state.agentHistory.slice(-16);
     }
   } catch (err) {
     if (err?.name === 'AbortError') {
@@ -3100,6 +3200,7 @@ function bindEvents() {
   $('btnClearAi')?.addEventListener('click', () => {
     $('aiMessages').innerHTML = '';
     state.attachedRefs = [];
+    state.agentHistory = [];
     renderAttachedRefs();
     $('aiInput')?.focus();
   });
