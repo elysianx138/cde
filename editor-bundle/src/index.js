@@ -368,6 +368,26 @@ function buildLivePreviewDecos(view) {
         }
       },
     });
+
+    // 10. Cleanly render legacy <p style="...">Title</p> lines as headings when cursor is away
+    const firstLn = doc.lineAt(from).number;
+    const lastLn = doc.lineAt(to).number;
+    for (let ln = firstLn; ln <= lastLn; ln++) {
+      const line = doc.line(ln);
+      const m = line.text.match(/^(\s*<p\b[^>]*>)([^<]+)(<\/p>\s*)$/i);
+      if (!m) continue;
+      const key = `h:${line.from}`;
+      if (!decoratedLines.has(key)) {
+        decoratedLines.add(key);
+        pushDeco(line.from, line.from, HEADING_LINE_DECOS.ATXHeading1);
+      }
+      if (!selectionTouchesLine(state, line)) {
+        const openEnd = line.from + m[1].length;
+        const closeStart = line.to - m[3].length;
+        if (openEnd > line.from) pushDeco(line.from, openEnd, hideDeco);
+        if (line.to > closeStart) pushDeco(closeStart, line.to, hideDeco);
+      }
+    }
   }
 
   // RangeSetBuilder requires decorations sorted by (from, startSide, to)
