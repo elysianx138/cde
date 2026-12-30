@@ -1,5 +1,6 @@
 import { buildCosePayload, createCoseBridge, safeExternalUrl, safePublicThumb } from './cose-bridge.js';
 import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
+import { computeLineDiff, renderSafeMarkdown } from './vendor/oss-kit.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
 import { assetUrl, parseMarkdownAst } from './publish.js';
 
@@ -912,7 +913,8 @@ async function runAgentChat(promptText) {
         try { parsed = JSON.parse(dataLine); } catch { continue; }
         if (evName === 'chunk' && parsed?.text) {
           fullReply += parsed.text;
-          bodyEl.textContent = fullReply;
+          bodyEl.classList.add('ai-md');
+          bodyEl.innerHTML = renderSafeMarkdown(fullReply);
           box.scrollTop = box.scrollHeight;
         } else if (evName === 'article_updated' && parsed?.article) {
           articleEditInfo = parsed;
@@ -991,6 +993,23 @@ async function runAgentChat(promptText) {
       a.appendChild(authBar);
       box.scrollTop = box.scrollHeight;
     } else if (articleEditInfo && articleEditInfo.slug === state.activeSlug) {
+      const diffRes = computeLineDiff(articleEditInfo.beforeContent ?? '', articleEditInfo.article?.content ?? '');
+      if (diffRes.added || diffRes.removed) {
+        const diffBox = document.createElement('details');
+        diffBox.className = 'ai-diff-card';
+        diffBox.open = diffRes.lines.length <= 24;
+        const rowsHtml = diffRes.lines.map((l) => {
+          const sign = l.type === 'add' ? '+' : (l.type === 'del' ? '-' : ' ');
+          return `<div class="ai-diff-line ${l.type}"><span>${sign}</span><code>${esc(l.text)}</code></div>`;
+        }).join('');
+        diffBox.innerHTML = `
+          <summary class="ai-diff-summary">
+            <span>查看稿件变更</span>
+            <span class="ai-diff-stats"><em class="add">+${diffRes.added}</em> <em class="del">-${diffRes.removed}</em></span>
+          </summary>
+          <div class="ai-diff-body">${rowsHtml}${diffRes.truncated ? '<div class="ai-diff-more">… 更多变更请直接在编辑器查看</div>' : ''}</div>`;
+        a.appendChild(diffBox);
+      }
       const editBar = document.createElement('div');
       editBar.className = 'ai-msg-actions';
       editBar.innerHTML = `

@@ -5,7 +5,7 @@ description: CDE (Creator Development Environment) workspace guardrails for zero
 # CDE Workspace Rules
 
 ## 1. 架构边界与插件契约
-- **微内核零依赖**：`server.mjs`、`agent-runner.mjs`、`public/*`、`tests/*` 保持 **零外部 npm 依赖**（纯 Node.js ESM + 原生前端）。
+- **微内核零安装 + 精选开源打包**：根 `package.json` 保持零运行时安装依赖；底层成熟基础设施（`CodeMirror 6`、`js-yaml`、`marked`、`highlight.js`、`diff`）统一在 `editor-bundle/` 锁版本并用 `esbuild` 预打包成自包含 ESM 到 `public/vendor/`，避免手搓脆弱轮子同时保证桌面端与 `node server.mjs` 开箱即用。
 - **绝不硬合并上游仓库**：`TrendRadar`、`doocs/md`、`doocs/cose`、`c7s`、`mdldm-maitian` 一律作为独立外部引擎/插件，通过 `plugins/*.json`、MCP 或本地 HTTP 接入。
 - **插件清单契约**：`plugins/*.json` 必须声明 `id`、`name`、`slot`（`radar` | `style` | `agent` | `publish` | `analytics`）与 `transport`（`mcp` | `local-cli` | `local-http` | `filesystem`）。
 - **桌面端打包同步**：任何被 `server.mjs` 直接导入的新根目录模块，必须同步登记到 `desktop/package.json` 的 `extraResources`。

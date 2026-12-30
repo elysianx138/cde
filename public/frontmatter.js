@@ -1,8 +1,10 @@
-/* CDE Zero-Dependency YAML Frontmatter Parser & Serializer
+/* CDE YAML Frontmatter Parser & Serializer (powered by js-yaml via vendor/oss-kit.js)
  * Stores editorial workflow status (`draft` | `ready` | `archived`) and
  * multi-platform distribution ledger (`published: { wechat: '2026-12-30' }`)
  * directly inside standard Obsidian-compatible Markdown YAML Frontmatter.
  */
+
+import { dumpYaml, loadYaml } from './vendor/oss-kit.js';
 
 export const VALID_ARTICLE_STATUSES = new Set(['draft', 'ready', 'archived']);
 
@@ -13,32 +15,33 @@ export function normalizeArticleStatus(raw) {
   return 'draft';
 }
 
-function unquoteYaml(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return '';
-  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
-    const inner = s.slice(1, -1);
-    return s.startsWith('"')
-      ? inner.replace(/\\"/g, '"').replace(/\\\\/g, '\\')
-      : inner.replace(/''/g, "'");
-  }
-  return s;
-}
-
-function formatYamlScalar(val) {
-  const s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
-  if (!s) return '""';
-  if (/[:#\[\]{},&*?|>!%@`"'\\]/.test(s) || /^-/.test(s) || /^\s|\s$/.test(s) || /^(true|false|null|~|\d+(\.\d+)?)$/i.test(s)) {
-    return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-  }
-  return s;
-}
-
 const FM_RE = /^---\r?\n(?:---(?:\r?\n|$)|([\s\S]*?)\r?\n---(?:\r?\n|$))/;
 
+function normalizePublishedMap(raw) {
+  const out = {};
+  if (!raw) return out;
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const pid = String(item || '').trim().toLowerCase();
+      if (pid && /^[a-z0-9_-]{1,32}$/.test(pid)) out[pid] = 'true';
+    }
+    return out;
+  }
+  if (typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) {
+      const pid = String(k || '').trim().toLowerCase();
+      if (!pid || !/^[a-z0-9_-]{1,32}$/.test(pid)) continue;
+      if (v !== null && v !== undefined && v !== false && String(v).trim() !== '') {
+        out[pid] = String(v).trim();
+      }
+    }
+  }
+  return out;
+}
+
 /**
- * Parse standard YAML Frontmatter from Markdown text.
- * Preserves unknown user properties (e.g. Obsidian tags/aliases/date) verbatim.
+ * Parse standard YAML Frontmatter from Markdown text using js-yaml.
+ * Preserves unknown user properties (e.g. Obsidian tags/aliases/nested objects).
  */
 export function parseFrontmatter(raw) {
   const text = String(raw ?? '');
@@ -47,71 +50,40 @@ export function parseFrontmatter(raw) {
     return {
       hasFrontmatter: false,
       meta: { title: '', status: 'draft', published: {} },
-      extraLines: [],
+      extra: {},
       body: text,
     };
   }
 
-  const headerLines = match[1] ? match[1].split(/\r?\n/) : [];
   const body = text.slice(match[0].length).replace(/^\r?\n/, '');
-  const meta = { title: '', status: 'draft', published: {} };
-  const extraLines = [];
-
-  let inPublished = false;
-  for (let i = 0; i < headerLines.length; i += 1) {
-    const line = headerLines[i];
-    if (inPublished) {
-      const sub = line.match(/^\s{2,}([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
-      if (sub) {
-        const pid = sub[1].trim().toLowerCase();
-        const val = unquoteYaml(sub[2]);
-        if (pid && val) meta.published[pid] = val;
-        continue;
+  let doc = {};
+  if (match[1] && match[1].trim()) {
+    try {
+      const parsed = loadYaml(match[1]);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        doc = parsed;
       }
-      const listItem = line.match(/^\s{2,}-\s+(.*)$/);
-      if (listItem) {
-        const pid = unquoteYaml(listItem[1]).toLowerCase();
-        if (pid && /^[a-z0-9_-]{1,32}$/.test(pid)) meta.published[pid] = 'true';
-        continue;
-      }
-      if (/^\s*$/.test(line)) continue;
-      inPublished = false;
+    } catch {
+      doc = {};
     }
+  }
 
-    const kv = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
-    if (!kv) {
-      extraLines.push(line);
-      continue;
-    }
-    const key = kv[1].trim();
-    const val = kv[2].trim();
+  const meta = {
+    title: doc.title !== undefined && doc.title !== null ? String(doc.title).trim() : '',
+    status: normalizeArticleStatus(doc.status),
+    published: normalizePublishedMap(doc.published),
+  };
 
-    if (key === 'title') {
-      meta.title = unquoteYaml(val);
-    } else if (key === 'status') {
-      meta.status = normalizeArticleStatus(unquoteYaml(val));
-    } else if (key === 'published') {
-      if (!val || val === '{}') {
-        inPublished = true;
-      } else {
-        // Inline fallback: published: [wechat, zhihu]
-        const arr = val.match(/^\[(.*)\]$/);
-        if (arr) {
-          for (const item of arr[1].split(',')) {
-            const pid = unquoteYaml(item).toLowerCase();
-            if (pid) meta.published[pid] = 'true';
-          }
-        }
-      }
-    } else {
-      extraLines.push(line);
-    }
+  const extra = {};
+  for (const [k, v] of Object.entries(doc)) {
+    if (k === 'title' || k === 'status' || k === 'published') continue;
+    extra[k] = v;
   }
 
   return {
     hasFrontmatter: true,
     meta,
-    extraLines,
+    extra,
     body,
   };
 }
@@ -125,7 +97,7 @@ export function stripFrontmatter(raw) {
 
 /**
  * Update managed Frontmatter fields (`title`, `status`, `published`) while
- * preserving any existing custom YAML properties (tags, aliases, etc.).
+ * preserving any existing custom YAML properties (tags, aliases, nested maps).
  */
 export function serializeFrontmatter(rawOrBody, updates = {}, existingSource = null) {
   const parsedSource = existingSource !== null ? parseFrontmatter(existingSource) : parseFrontmatter(rawOrBody);
@@ -146,22 +118,23 @@ export function serializeFrontmatter(rawOrBody, updates = {}, existingSource = n
     }
   }
 
-  const lines = [];
-  if (nextTitle) lines.push(`title: ${formatYamlScalar(nextTitle)}`);
-  lines.push(`status: ${nextStatus}`);
+  const outObj = {};
+  if (nextTitle) outObj.title = nextTitle;
+  outObj.status = nextStatus;
 
   const pubEntries = Object.entries(nextPublished).sort(([a], [b]) => a.localeCompare(b));
   if (pubEntries.length) {
-    lines.push('published:');
-    for (const [pid, dateStr] of pubEntries) {
-      lines.push(`  ${pid}: ${formatYamlScalar(dateStr)}`);
-    }
+    const sortedPub = {};
+    for (const [pid, dateStr] of pubEntries) sortedPub[pid] = dateStr;
+    outObj.published = sortedPub;
   }
 
-  for (const extra of parsedSource.extraLines) {
-    if (extra !== undefined) lines.push(extra);
+  for (const [k, v] of Object.entries(parsedSource.extra || {})) {
+    if (k === 'title' || k === 'status' || k === 'published') continue;
+    outObj[k] = v;
   }
 
+  const header = dumpYaml(outObj).trimEnd();
   const cleanBody = body.replace(/^\r?\n/, '');
-  return `---\n${lines.join('\n')}\n---\n\n${cleanBody}`;
+  return cleanBody ? `---\n${header}\n---\n\n${cleanBody}` : `---\n${header}\n---\n`;
 }

@@ -41,12 +41,13 @@
 - `public/index.html` — 8-view application shell (Write, Radar, Calendar, Review, Plugins, Agents, Browser, Profile), docked swappable AI split canvas, and modals.
 - `public/styles.css` — Swiss hairline grid design system, resizable split-pane layout, custom minimal scrollbars, and Zero-Chrome component styles.
 - `public/app.js` — Application state, Vault tree & drag-and-drop, Smart Views, AI Composer (`@` refs, `/` commands, model/effort picker, auto-reload & 1-click undo), embedded browser bounds sync, and publish/updater modal controllers.
-- `public/frontmatter.js` — Pure zero-dep YAML Frontmatter parser/serializer shared by both `server.mjs` and browser code (preserves custom Obsidian properties and distribution ledger).
+- `public/frontmatter.js` — YAML Frontmatter parser/serializer powered by `js-yaml` (`public/vendor/oss-kit.js`), shared by `server.mjs` and browser code (preserves arbitrary nested Obsidian properties and distribution ledger).
 - `public/publish.js` — Semantic Markdown AST parser, HTML/plain-text normalizers, and relative `./image.png` asset resolver.
 - `public/protocol-compiler.js` — Deterministic per-platform compiler and Acid Test conformance checker driven by `protocols/*.json`.
 - `public/cose-bridge.js` — Browser-mode `window.postMessage` bridge for `doocs/cose` extension fallback + safe external URL guards.
 - `public/live-editor.js` — Pure Markdown block-splitting and safe Live Preview helper.
-- `public/vendor/cm6-editor.js` — Pre-built self-contained CodeMirror 6 ESM bundle (built offline via `editor-bundle/src/index.js`, keeping root `package.json` zero-dependency).
+- `public/vendor/cm6-editor.js` — Pre-built self-contained CodeMirror 6 ESM bundle (built offline via `editor-bundle/src/index.js`).
+- `public/vendor/oss-kit.js` — Pre-built self-contained ESM bundle of curated open-source core libraries (`js-yaml`, `marked`, `highlight.js`, `diff`; built via `editor-bundle/src/oss-kit.js`) powering YAML Frontmatter, safe AI Markdown/code rendering, and line-level AI edit diffs.
 - `public/assets/agent-icons/antigravity.png` & `public/assets/agent-icons/gemini.png` — Official offline provider marks adapted from `stablyai/orca` (MIT).
 
 ### Electron Desktop Shell (`desktop/`)

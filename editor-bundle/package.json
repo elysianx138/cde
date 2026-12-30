@@ -6,7 +6,9 @@
   "license": "MIT",
   "description": "Isolated build workspace bundling CodeMirror 6 (Obsidian's open-source MIT editor engine) into a single static ESM file for CDE.",
   "scripts": {
-    "build": "esbuild src/index.js --bundle --format=esm --minify --target=es2022 --outfile=../public/vendor/cm6-editor.js"
+    "build:cm6": "esbuild src/index.js --bundle --format=esm --minify --target=es2022 --outfile=../public/vendor/cm6-editor.js",
+    "build:oss": "esbuild src/oss-kit.js --bundle --format=esm --minify --target=es2022 --outfile=../public/vendor/oss-kit.js",
+    "build": "npm run build:cm6 && npm run build:oss"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.8.1",
@@ -17,6 +19,10 @@
     "@lezer/common": "^1.2.3",
     "@lezer/highlight": "^1.2.1",
     "@lezer/markdown": "^1.4.2",
-    "esbuild": "^0.25.2"
+    "diff": "^10.0.1",
+    "esbuild": "^0.25.2",
+    "highlight.js": "^11.13.0",
+    "js-yaml": "^5.6.2",
+    "marked": "^18.4.5"
   }
 }
