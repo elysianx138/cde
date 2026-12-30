@@ -2,6 +2,8 @@
  * Pure zero-dependency ESM shared between the browser workbench and node:test unit tests.
  */
 
+import { stripFrontmatter } from './frontmatter.js';
+
 export const PLATFORMS = [
   { id: 'wechat', label: '公众号', copyLabel: '复制排版' },
   { id: 'xhs', label: '小红书', copyLabel: '复制卡片文案' },
@@ -164,7 +166,7 @@ function isTableSeparator(line) {
 
 /* Parse Markdown document into semantic block AST */
 export function parseMarkdownAst(rawMd) {
-  const normalized = String(rawMd || '')
+  const normalized = stripFrontmatter(String(rawMd || ''))
     .replace(/^\s*<p[^>]*>([\s\S]*?)<\/p>\s*/i, '# $1\n\n')
     .replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');

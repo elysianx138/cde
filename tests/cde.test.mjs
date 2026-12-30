@@ -49,6 +49,12 @@ import {
   safePublicThumb,
 } from '../public/cose-bridge.js';
 import {
+  normalizeArticleStatus,
+  parseFrontmatter,
+  serializeFrontmatter,
+  stripFrontmatter,
+} from '../public/frontmatter.js';
+import {
   VALID_CODE_MODES,
   VALID_LINK_MODES,
   VALID_PROTOCOL_FORMATS,
@@ -175,6 +181,7 @@ test('package.json maintains zero external dependencies', () => {
 test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'server.mjs')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'app.js')]);
+  execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'frontmatter.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'publish.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'protocol-compiler.js')]);
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'public', 'cose-bridge.js')]);
@@ -288,14 +295,37 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const listed = await rawGet(port, '/api/articles');
     const hit = JSON.parse(listed.body).articles.find((a) => a.slug === createdSlug);
     assert.ok(hit, 'created article must appear in list');
-    assert.equal(hit.status, 'drafting', 'newly created articles must default to drafting status');
+    assert.equal(hit.status, 'draft', 'newly created articles must default to draft status in YAML Frontmatter');
+    assert.equal(fs.existsSync(path.join(tmpRoot, 'articles', createdSlug, 'article.json')), false, 'new articles must store metadata in YAML Frontmatter without creating article.json');
 
-    // Issue #9: PUT on a manifest-less draft must keep status as drafting (not flip to ready)
+    // PUT preserves draft status in Frontmatter without flipping to ready
     const putDemo = await rawRequest(port, 'PUT', '/api/articles/demo', { title: 'Demo Edited', content: '# Demo Edited\n' });
     assert.equal(putDemo.status, 200);
     const afterPut = await rawGet(port, '/api/articles');
     const demoItem = JSON.parse(afterPut.body).articles.find((a) => a.slug === 'demo');
-    assert.equal(demoItem.status, 'drafting', 'saving manifest-less draft must stay drafting');
+    assert.equal(demoItem.status, 'draft', 'saving draft must stay draft');
+
+    // PATCH /api/articles/:slug/meta updates status & multi-platform distribution ledger in Frontmatter
+    const patchReady = await rawRequest(port, 'PATCH', '/api/articles/demo/meta', {
+      status: 'ready',
+      publishedAdd: ['wechat', 'zhihu'],
+    });
+    assert.equal(patchReady.status, 200);
+    const patchedArt = JSON.parse(patchReady.body).article;
+    assert.equal(patchedArt.status, 'ready');
+    assert.equal(patchedArt.publishedCount, 2);
+    assert.ok(patchedArt.published.wechat && patchedArt.published.zhihu);
+
+    // Invalid status rejected with 400
+    assert.equal((await rawRequest(port, 'PATCH', '/api/articles/demo/meta', { status: 'invalid' })).status, 400);
+
+    // Archive and verify Frontmatter persists across reads while content body stays clean
+    const patchArch = await rawRequest(port, 'PATCH', '/api/articles/demo/meta', { status: 'archived' });
+    assert.equal(patchArch.status, 200);
+    const readDemo = JSON.parse((await rawGet(port, '/api/articles/demo')).body).article;
+    assert.equal(readDemo.status, 'archived');
+    assert.equal(readDemo.publishedCount, 2);
+    assert.ok(!readDemo.content.startsWith('---'), 'GET article content must return clean prose body without raw YAML header');
 
     // Declarative protocol registry & built-in Acid Test fixture endpoints
     const protos = await rawGet(port, '/api/protocols');
@@ -1239,6 +1269,57 @@ test('public/vendor/cm6-editor.js bundles CodeMirror 6 cleanly as self-contained
   assert.ok(fs.existsSync(bundlePath), 'cm6-editor.js bundle must exist');
   const mod = await import('../public/vendor/cm6-editor.js');
   assert.equal(typeof mod.createCodeMirrorEditor, 'function', 'bundle must export createCodeMirrorEditor');
+});
+
+test('frontmatter.js parses, serializes, preserves custom Obsidian properties, and strips cleanly in publish AST', () => {
+  const raw = [
+    '---',
+    'title: "深度写作: 2026"',
+    'status: ready',
+    'published:',
+    '  wechat: 2026-12-30',
+    '  zhihu: 2026-12-30',
+    'tags:',
+    '  - writing',
+    '  - ai',
+    '---',
+    '',
+    '# 深度写作',
+    '',
+    '正文第一段。',
+  ].join('\n');
+
+  const parsed = parseFrontmatter(raw);
+  assert.equal(parsed.hasFrontmatter, true);
+  assert.equal(parsed.meta.title, '深度写作: 2026');
+  assert.equal(parsed.meta.status, 'ready');
+  assert.equal(parsed.meta.published.wechat, '2026-12-30');
+  assert.equal(parsed.meta.published.zhihu, '2026-12-30');
+  assert.equal(parsed.body, '# 深度写作\n\n正文第一段。', 'parseFrontmatter must strip single separator blank line cleanly');
+
+  // Empty Frontmatter followed by a body horizontal rule must not swallow prose
+  const emptyFmWithHr = '---\n---\n\n# 标题\n\n---\n\n正文';
+  const parsedEmpty = parseFrontmatter(emptyFmWithHr);
+  assert.equal(parsedEmpty.hasFrontmatter, true);
+  assert.equal(parsedEmpty.body, '# 标题\n\n---\n\n正文');
+
+  // YAML sequence under published: is parsed cleanly
+  const seqPub = parseFrontmatter('---\npublished:\n  - wechat\n  - zhihu\n---\n\n正文');
+  assert.equal(seqPub.meta.published.wechat, 'true');
+  assert.equal(seqPub.meta.published.zhihu, 'true');
+
+  const updated = serializeFrontmatter(raw, { status: 'archived', published: { juejin: '2026-12-31' } });
+  assert.ok(updated.includes('status: archived'));
+  assert.ok(updated.includes('juejin: 2026-12-31'));
+  assert.ok(updated.includes('tags:') && updated.includes('- writing'), 'must preserve custom Obsidian properties verbatim');
+
+  assert.equal(normalizeArticleStatus('drafting'), 'draft');
+  assert.equal(normalizeArticleStatus('published'), 'archived');
+  assert.ok(!stripFrontmatter(raw).includes('status: ready'));
+
+  const ast = parseMarkdownAst(raw);
+  assert.equal(ast[0].type, 'heading', 'parseMarkdownAst must strip YAML Frontmatter before parsing blocks');
+  assert.equal(ast[0].children[0].value, '深度写作');
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {

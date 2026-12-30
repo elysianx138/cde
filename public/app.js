@@ -49,10 +49,12 @@ const state = {
   draggingSlug: null,
   activeSlug: null,
   activeTitle: '',
+  activeStatus: 'draft',
+  activePublished: {},
   activeManifest: null,
   isFixture: false,
   assetBaseUrl: null,
-  filter: 'all',
+  filter: 'active',
   plugins: [],
   protocols: [],
   c7s: null,
@@ -374,9 +376,86 @@ function saveCollapsedFolders() {
   } catch { /* ignore */ }
 }
 
+const STATUS_LABELS = { draft: '草稿', ready: '待发', archived: '已归档' };
+
+function formatPublishedTooltip(published) {
+  const entries = Object.entries(published || {});
+  if (!entries.length) return '';
+  const nameMap = new Map(state.protocols.map((p) => [p.id, p.name]));
+  return entries
+    .map(([pid, dt]) => `${nameMap.get(pid) || pid}${dt && dt !== 'true' ? ` (${dt})` : ''}`)
+    .join('、');
+}
+
+function renderStatusControl() {
+  const wrap = $('statusWrap');
+  if (!wrap) return;
+  if (!state.activeSlug || state.isFixture) {
+    wrap.hidden = true;
+    closeStatusMenu();
+    return;
+  }
+  wrap.hidden = false;
+  const st = state.activeStatus || 'draft';
+  $('statusPillLabel').textContent = STATUS_LABELS[st] || '草稿';
+  const dot = $('statusPillDot');
+  dot.className = `st-dot ${st === 'ready' ? 'ready' : st === 'archived' ? 'archived' : ''}`;
+  document.querySelectorAll('.status-opt[data-set-status]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.setStatus === st);
+  });
+}
+
+function closeStatusMenu() {
+  const menu = $('statusMenu');
+  if (menu) menu.hidden = true;
+  $('btnArticleStatus')?.setAttribute('aria-expanded', 'false');
+}
+
+async function setArticleStatus(nextStatus) {
+  closeStatusMenu();
+  if (!state.activeSlug || state.isFixture) return;
+  await flushPendingSave();
+  const targetSlug = state.activeSlug;
+  if (!targetSlug || state.isFixture) return;
+  try {
+    const resp = await fetch(`/api/articles/${encodeURIComponent(targetSlug)}/meta`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    if (!resp.ok) { showToast('状态更新失败'); return; }
+    const data = await resp.json();
+    if (state.activeSlug === targetSlug) {
+      state.activeStatus = data.article?.status || nextStatus;
+      renderStatusControl();
+    }
+    await loadArticles();
+    showToast(`已标记为「${STATUS_LABELS[nextStatus] || nextStatus}」`);
+  } catch {
+    showToast('状态更新失败');
+  }
+}
+
+async function recordPublishedPlatforms(slug, platformIds) {
+  if (!slug || !Array.isArray(platformIds) || !platformIds.length) return;
+  try {
+    const resp = await fetch(`/api/articles/${encodeURIComponent(slug)}/meta`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ publishedAdd: platformIds }),
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (state.activeSlug === slug && data.article?.published) {
+      state.activePublished = data.article.published;
+    }
+    await loadArticles();
+  } catch { /* best-effort ledger write-back */ }
+}
+
 function renderArticleRowHtml(a, depth, { showFolder = false } = {}) {
   const active = a.slug === state.activeSlug ? 'active' : '';
-  const dotCls = a.status === 'published' ? 'published' : a.status === 'ready' ? 'ready' : '';
+  const dotCls = a.status === 'archived' || a.status === 'published' ? 'archived' : a.status === 'ready' ? 'ready' : '';
   const thumbHtml = a.cover
     ? `<span class="tree-thumb"><img src="${esc(assetUrl(a.slug, a.cover))}" alt="" loading="lazy" /></span>`
     : '';
@@ -384,12 +463,17 @@ function renderArticleRowHtml(a, depth, { showFolder = false } = {}) {
     ? `<span class="row-folder-tag" title="${esc(a.folder)}">${esc(a.folder.split('/').pop())}</span>`
     : '';
   const imgMeta = a.imagesCount > 0 ? `<span>·</span><span>${a.imagesCount} 图</span>` : '';
+  const pubCount = a.publishedCount || Object.keys(a.published || {}).length;
+  const pubBadge = pubCount > 0
+    ? `<span class="row-pub-badge" title="已分发：${esc(formatPublishedTooltip(a.published))}">已发 ${pubCount}</span>`
+    : '';
   return `
     <button class="tree-file ${active}" style="--depth:${depth}" data-slug="${esc(a.slug)}" draggable="true" type="button">
       <div class="row-body">
         <div class="row-head">
           <i class="st-dot ${dotCls}"></i>
           <span class="row-title">${esc(a.title)}</span>
+          ${pubBadge}
         </div>
         <div class="row-meta">
           ${folderTag}
@@ -441,18 +525,35 @@ const ACT_DEL_SVG = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></
 
 function renderSheetList() {
   const q = ($('articleSearch').value || '').trim().toLowerCase();
+
+  let draftCount = 0;
+  let readyCount = 0;
+  let archivedCount = 0;
+  for (const a of state.articles) {
+    if (a.status === 'ready') readyCount += 1;
+    else if (a.status === 'archived') archivedCount += 1;
+    else draftCount += 1;
+  }
+  if ($('svCountActive')) $('svCountActive').textContent = String(draftCount + readyCount);
+  if ($('svCountDraft')) $('svCountDraft').textContent = String(draftCount);
+  if ($('svCountReady')) $('svCountReady').textContent = String(readyCount);
+  if ($('svCountArchived')) $('svCountArchived').textContent = String(archivedCount);
+
   const filtered = state.articles.filter((a) => {
-    if (state.filter === 'ready' && a.status !== 'ready') return false;
-    if (state.filter === 'drafting' && a.status === 'ready') return false;
-    if (!q) return true;
-    return a.title.toLowerCase().includes(q)
-      || a.slug.toLowerCase().includes(q)
-      || (a.folder || '').toLowerCase().includes(q);
+    if (q) {
+      return a.title.toLowerCase().includes(q)
+        || a.slug.toLowerCase().includes(q)
+        || (a.folder || '').toLowerCase().includes(q);
+    }
+    if (state.filter === 'active') return a.status !== 'archived';
+    if (state.filter === 'draft') return a.status === 'draft';
+    if (state.filter === 'ready') return a.status === 'ready';
+    if (state.filter === 'archived') return a.status === 'archived';
+    return true;
   });
-  $('listCount').textContent = `${filtered.length} 篇`;
 
   const listEl = $('sheetList');
-  const flatMode = Boolean(q) || state.filter !== 'all';
+  const flatMode = Boolean(q) || state.filter !== 'active';
 
   if (flatMode) {
     listEl.innerHTML = filtered.map((a) => renderArticleRowHtml(a, 0, { showFolder: true })).join('')
@@ -815,7 +916,8 @@ async function loadArticles() {
   renderSheetList();
   if (state.view === 'profile') renderProfile();
   if (!state.activeSlug && !state.isFixture && state.articles.length) {
-    await openArticle(state.articles[0].slug);
+    const first = state.articles.find((a) => a.status !== 'archived') || state.articles[0];
+    await openArticle(first.slug);
   }
 }
 
@@ -877,6 +979,8 @@ async function openArticle(slug) {
   const data = await resp.json();
   state.activeSlug = data.article.slug;
   state.activeTitle = data.article.title || '';
+  state.activeStatus = data.article.status || 'draft';
+  state.activePublished = data.article.published || {};
   state.activeManifest = data.article.manifest || null;
   state.isFixture = false;
   state.assetBaseUrl = null;
@@ -884,6 +988,7 @@ async function openArticle(slug) {
   $('editor').value = data.article.content || '';
   $('saveState').textContent = '已保存';
   $('saveState').classList.remove('dirty');
+  renderStatusControl();
   if (liveEditor) {
     liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
   }
@@ -903,6 +1008,8 @@ async function openAcidTestFixture() {
     const data = await resp.json();
     state.activeSlug = null;
     state.activeTitle = data.article.title || '';
+    state.activeStatus = 'draft';
+    state.activePublished = {};
     state.activeManifest = data.article.manifest || null;
     state.isFixture = true;
     state.assetBaseUrl = data.article.assetBaseUrl || '/api/fixture/asset';
@@ -910,6 +1017,7 @@ async function openAcidTestFixture() {
     $('editor').value = data.article.content || '';
     $('saveState').textContent = '基准样本（只读）';
     $('saveState').classList.remove('dirty');
+    renderStatusControl();
     if (liveEditor) {
       liveEditor.setValue($('editor').value, { slug: null, manifest: state.activeManifest, assetBaseUrl: state.assetBaseUrl });
     }
@@ -1332,12 +1440,20 @@ function formatRowStatusHtml(protocol) {
     return `<span class="pub-state err" title="${esc(run.message || '同步失败')}">${esc(run.message || '同步失败')}</span>`;
   }
 
+  const pubDate = !state.isFixture ? state.activePublished?.[protocol.id] : '';
   if (isDesktopMode()) {
     if (state.publish.probing) return '<span class="pub-state">检测本地会话…</span>';
+    if (pubDate) {
+      return `<span class="pub-state ok" title="已于 ${esc(pubDate)} 分发">已发 ${esc(String(pubDate).slice(5, 10) || '✓')}</span>`;
+    }
     const dInfo = state.publish.desktopStatus[protocol.id];
     if (dInfo?.windowOpen) return '<span class="pub-state ok">发文窗已打开</span>';
     if (dInfo?.hasSession) return '<span class="pub-state ok">已存登录态</span>';
     return '<span class="pub-state">待登录</span>';
+  }
+
+  if (pubDate) {
+    return `<span class="pub-state ok" title="已于 ${esc(pubDate)} 分发">已发 ${esc(String(pubDate).slice(5, 10) || '✓')}</span>`;
   }
 
   if (state.publish.coseConnected) {
@@ -1687,6 +1803,7 @@ async function runMultiPublish() {
     return;
   }
 
+  const targetSlug = state.isFixture ? null : state.activeSlug;
   const rawMarkdown = $('editor').value;
   const title = ($('titleInput').value || '').trim() || '未命名稿件';
   const ast = parseMarkdownAst(rawMarkdown);
@@ -1755,6 +1872,10 @@ async function runMultiPublish() {
     }
     if (mySyncSeq !== state.publish.syncSeq) return;
     const okCount = results.filter((r) => r.status === 'done').length;
+    const doneIds = results.filter((r) => r.status === 'done' && r.id).map((r) => r.id);
+    if (doneIds.length && targetSlug) {
+      recordPublishedPlatforms(targetSlug, doneIds);
+    }
     const failCount = results.filter((r) => r.status === 'failed').length;
     const cancelCount = results.filter((r) => r.status === 'cancelled').length;
     if (cancelCount > 0) {
@@ -2132,14 +2253,36 @@ function bindEvents() {
   document.querySelectorAll('.rail-btn[data-view]').forEach((b) => {
     b.addEventListener('click', () => switchView(b.dataset.view));
   });
-  document.querySelectorAll('.mini-filter[data-filter]').forEach((b) => {
+  document.querySelectorAll('.sv-tab[data-filter]').forEach((b) => {
     b.addEventListener('click', () => {
-      document.querySelectorAll('.mini-filter[data-filter]').forEach((x) => x.classList.remove('active'));
+      document.querySelectorAll('.sv-tab[data-filter]').forEach((x) => {
+        x.classList.remove('active');
+        x.setAttribute('aria-selected', 'false');
+      });
       b.classList.add('active');
+      b.setAttribute('aria-selected', 'true');
       state.filter = b.dataset.filter;
       renderSheetList();
       if (state.view === 'profile') renderProfile();
     });
+  });
+
+  $('btnArticleStatus')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('statusMenu');
+    if (!menu) return;
+    const nextOpen = menu.hidden;
+    menu.hidden = !nextOpen;
+    $('btnArticleStatus').setAttribute('aria-expanded', String(nextOpen));
+  });
+  document.querySelectorAll('.status-opt[data-set-status]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setArticleStatus(btn.dataset.setStatus);
+    });
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#statusWrap')) closeStatusMenu();
   });
 
   $('cmdBtn').addEventListener('click', openPalette);
@@ -2318,7 +2461,8 @@ function bindEvents() {
       return;
     }
     if (e.key === 'Escape') {
-      if (!$('updateMask').hidden) closeUpdateModal();
+      if ($('statusMenu') && !$('statusMenu').hidden) closeStatusMenu();
+      else if (!$('updateMask').hidden) closeUpdateModal();
       else if (!$('publishMask').hidden) closePublishModal();
       else if (!$('folderModalMask').hidden) closeFolderModal();
       else if (!$('newArticleMask').hidden) closeNewArticleModal();

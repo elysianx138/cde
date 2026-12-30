@@ -4,6 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  VALID_ARTICLE_STATUSES,
+  normalizeArticleStatus,
+  parseFrontmatter,
+  serializeFrontmatter,
+} from './public/frontmatter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -356,6 +362,11 @@ function resolveArticleLocation(slug) {
   return null;
 }
 
+function localTodayDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function scanVault() {
   if (!fs.existsSync(ARTICLES_DIR)) return { articles: [], folders: [] };
   const articles = [];
@@ -380,21 +391,25 @@ function scanVault() {
           if (!loc) continue;
           const stat = fs.statSync(loc.mdPath);
           const raw = fs.readFileSync(loc.mdPath, 'utf8');
-          const wordCount = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
+          const fm = parseFrontmatter(raw);
+          const body = fm.body;
+          const wordCount = body.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
           const imgs = Array.isArray(loc.manifest?.images) ? loc.manifest.images : [];
           const firstImg = imgs.find((im) => im && typeof im.file === 'string' && fs.existsSync(safeJoin(loc.dir, im.file) || ''));
+          const published = fm.meta.published || {};
           articles.push({
             slug: rel,
             folder: relDir,
             kind: 'bundle',
-            title: loc.manifest?.title || extractTitleFromMarkdown(raw, entry.name),
+            title: fm.meta.title || loc.manifest?.title || extractTitleFromMarkdown(body, entry.name),
             markdownFile: loc.mdName,
-            status: loc.manifest?.status || (loc.manifest ? 'ready' : 'drafting'),
-            imagesCount: Math.max(imgs.length, countMarkdownImages(raw)),
+            status: fm.hasFrontmatter ? fm.meta.status : normalizeArticleStatus(loc.manifest?.status || 'draft'),
+            published,
+            publishedCount: Object.keys(published).length,
+            imagesCount: Math.max(imgs.length, countMarkdownImages(body)),
             cover: firstImg ? firstImg.file : null,
             wordCount,
-            excerpt: extractExcerpt(raw),
-            hasManifest: Boolean(loc.manifest),
+            excerpt: extractExcerpt(body),
             updatedAt: stat.mtime.toISOString(),
           });
         } else {
@@ -404,20 +419,24 @@ function scanVault() {
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
         const stat = fs.statSync(full);
         const raw = fs.readFileSync(full, 'utf8');
-        const wordCount = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
+        const fm = parseFrontmatter(raw);
+        const body = fm.body;
+        const wordCount = body.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
         const baseName = entry.name.replace(/\.md$/i, '');
+        const published = fm.meta.published || {};
         articles.push({
           slug: rel,
           folder: relDir,
           kind: 'file',
-          title: extractTitleFromMarkdown(raw, baseName),
+          title: fm.meta.title || extractTitleFromMarkdown(body, baseName),
           markdownFile: entry.name,
-          status: 'drafting',
-          imagesCount: countMarkdownImages(raw),
+          status: fm.meta.status,
+          published,
+          publishedCount: Object.keys(published).length,
+          imagesCount: countMarkdownImages(body),
           cover: null,
           wordCount,
-          excerpt: extractExcerpt(raw),
-          hasManifest: false,
+          excerpt: extractExcerpt(body),
           updatedAt: stat.mtime.toISOString(),
         });
       }
@@ -437,18 +456,22 @@ function listArticles() {
 function readArticle(slug) {
   const loc = resolveArticleLocation(slug);
   if (!loc) return null;
-  const content = fs.readFileSync(loc.mdPath, 'utf8');
+  const raw = fs.readFileSync(loc.mdPath, 'utf8');
+  const fm = parseFrontmatter(raw);
   const folder = loc.slug.includes('/') ? loc.slug.slice(0, loc.slug.lastIndexOf('/')) : '';
   const fallbackName = path.basename(loc.slug).replace(/\.md$/i, '');
+  const published = fm.meta.published || {};
   return {
     slug: loc.slug,
     folder,
     kind: loc.kind,
-    title: loc.manifest?.title || extractTitleFromMarkdown(content, fallbackName),
+    title: fm.meta.title || loc.manifest?.title || extractTitleFromMarkdown(fm.body, fallbackName),
     markdownFile: loc.mdName,
-    status: loc.manifest?.status || (loc.manifest ? 'ready' : 'drafting'),
+    status: fm.hasFrontmatter ? fm.meta.status : normalizeArticleStatus(loc.manifest?.status || 'draft'),
+    published,
+    publishedCount: Object.keys(published).length,
     manifest: loc.manifest || null,
-    content,
+    content: fm.body,
   };
 }
 
@@ -458,13 +481,26 @@ function saveArticle(slug, content, title, initialStatus = null) {
   const existing = resolveArticleLocation(clean);
 
   if (existing && existing.kind === 'file') {
-    fs.writeFileSync(existing.mdPath, content, 'utf8');
+    const existingRaw = fs.existsSync(existing.mdPath) ? fs.readFileSync(existing.mdPath, 'utf8') : '';
+    const nextTitle = (typeof title === 'string' && title.trim())
+      ? title.trim()
+      : extractTitleFromMarkdown(content, path.basename(clean, '.md'));
+    const nextRaw = serializeFrontmatter(
+      content,
+      { title: nextTitle, ...(initialStatus ? { status: initialStatus } : {}) },
+      existingRaw,
+    );
+    fs.writeFileSync(existing.mdPath, nextRaw, 'utf8');
+    const fm = parseFrontmatter(nextRaw);
     const folder = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
     return {
       slug: clean,
       folder,
       kind: 'file',
-      title: (typeof title === 'string' && title.trim()) ? title.trim() : extractTitleFromMarkdown(content, path.basename(clean, '.md')),
+      title: fm.meta.title || nextTitle,
+      status: fm.meta.status,
+      published: fm.meta.published,
+      publishedCount: Object.keys(fm.meta.published).length,
       markdownFile: existing.mdName,
       updatedAt: new Date().toISOString(),
     };
@@ -474,42 +510,83 @@ function saveArticle(slug, content, title, initialStatus = null) {
   if (!dir) return null;
   fs.mkdirSync(dir, { recursive: true });
 
-  const manifestPath = path.join(dir, 'article.json');
-  let manifest = null;
-  let mdName = 'article.md';
-
-  if (fs.existsSync(manifestPath)) {
-    try {
-      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (typeof manifest.markdown === 'string' && manifest.markdown.trim()) {
-        mdName = manifest.markdown.trim();
-      }
-    } catch {
-      manifest = null;
-    }
-  }
-
+  const mdName = existing?.mdName || 'article.md';
   const mdPath = safeJoin(dir, mdName);
   if (!mdPath) return null;
-  fs.writeFileSync(mdPath, content, 'utf8');
+  const existingRaw = fs.existsSync(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '';
+  const existingFm = parseFrontmatter(existingRaw);
+  const seededStatus = initialStatus || (!existingFm.hasFrontmatter && existing?.manifest?.status ? normalizeArticleStatus(existing.manifest.status) : null);
+  const nextTitle = (typeof title === 'string' && title.trim())
+    ? title.trim()
+    : extractTitleFromMarkdown(content, path.basename(clean));
+  const nextRaw = serializeFrontmatter(
+    content,
+    { title: nextTitle, ...(seededStatus ? { status: seededStatus } : {}) },
+    existingRaw,
+  );
+  fs.writeFileSync(mdPath, nextRaw, 'utf8');
 
-  if (title && typeof title === 'string' && title.trim()) {
-    const nextManifest = manifest && typeof manifest === 'object' ? { ...manifest } : { markdown: mdName, images: [] };
-    nextManifest.title = title.trim();
-    if (!manifest) {
-      nextManifest.status = initialStatus || 'drafting';
-    }
-    fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + '\n', 'utf8');
-    manifest = nextManifest;
-  }
-
+  const fm = parseFrontmatter(nextRaw);
   const folder = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
   return {
     slug: clean,
     folder,
     kind: 'bundle',
-    title: manifest?.title || path.basename(clean),
+    title: fm.meta.title || nextTitle,
+    status: fm.meta.status,
+    published: fm.meta.published,
+    publishedCount: Object.keys(fm.meta.published).length,
     markdownFile: mdName,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function updateArticleMeta(slug, updates = {}) {
+  const loc = resolveArticleLocation(slug);
+  if (!loc) return null;
+  const existingRaw = fs.readFileSync(loc.mdPath, 'utf8');
+  const existingFm = parseFrontmatter(existingRaw);
+  const patch = {};
+  if (updates.title !== undefined && typeof updates.title === 'string' && updates.title.trim()) {
+    patch.title = updates.title.trim();
+  }
+  if (updates.status !== undefined) {
+    const st = String(updates.status).trim().toLowerCase();
+    if (!VALID_ARTICLE_STATUSES.has(st)) return { error: 'Invalid status' };
+    patch.status = st;
+  } else if (!existingFm.hasFrontmatter && loc.manifest?.status) {
+    patch.status = normalizeArticleStatus(loc.manifest.status);
+  }
+  const pubPatch = {};
+  if (Array.isArray(updates.publishedAdd)) {
+    const today = localTodayDate();
+    for (const pid of updates.publishedAdd) {
+      const cleanPid = String(pid || '').trim().toLowerCase();
+      if (/^[a-z0-9_-]{1,32}$/.test(cleanPid)) pubPatch[cleanPid] = today;
+    }
+  }
+  if (Array.isArray(updates.publishedRemove)) {
+    for (const pid of updates.publishedRemove) {
+      const cleanPid = String(pid || '').trim().toLowerCase();
+      if (/^[a-z0-9_-]{1,32}$/.test(cleanPid)) pubPatch[cleanPid] = '';
+    }
+  }
+  if (Object.keys(pubPatch).length) {
+    patch.published = pubPatch;
+  }
+
+  const nextRaw = serializeFrontmatter(existingRaw, patch);
+  fs.writeFileSync(loc.mdPath, nextRaw, 'utf8');
+  const fm = parseFrontmatter(nextRaw);
+  const folder = loc.slug.includes('/') ? loc.slug.slice(0, loc.slug.lastIndexOf('/')) : '';
+  return {
+    slug: loc.slug,
+    folder,
+    kind: loc.kind,
+    title: fm.meta.title || path.basename(loc.slug).replace(/\.md$/i, ''),
+    status: fm.meta.status,
+    published: fm.meta.published,
+    publishedCount: Object.keys(fm.meta.published).length,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -708,7 +785,7 @@ const server = http.createServer(async (req, res) => {
       const slug = resolveUniqueSlug(sanitizeSlug(payload.title || payload.slug), folder);
       const title = String(payload.title || path.basename(slug)).trim();
       const initial = `# ${title}\n\n在这里开始写作，或点击右侧 **✦** 与 Gemini / Antigravity 讨论选题与结构。\n`;
-      const saved = saveArticle(slug, initial, title, 'drafting');
+      const saved = saveArticle(slug, initial, title, 'draft');
       if (!saved) return sendJson(res, 400, { error: 'Invalid article path' });
       return sendJson(res, 201, { article: saved, content: initial });
     }
@@ -812,6 +889,14 @@ const server = http.createServer(async (req, res) => {
       const slug = validateRelPath(parts[0]);
       if (!slug) {
         return sendJson(res, 400, { error: 'Invalid slug' });
+      }
+      // Update article YAML Frontmatter metadata: PATCH /api/articles/:slug/meta
+      if (req.method === 'PATCH' && parts[1] === 'meta' && parts.length === 2) {
+        const payload = JSON.parse((await readBody(req)) || '{}');
+        const updated = updateArticleMeta(slug, payload);
+        if (!updated) return sendJson(res, 404, { error: 'Article not found' });
+        if (updated.error) return sendJson(res, 400, { error: updated.error });
+        return sendJson(res, 200, { article: updated });
       }
       // Upload local raster image into article folder: POST /api/articles/:slug/asset
       if (req.method === 'POST' && parts[1] === 'asset' && parts.length === 2) {
