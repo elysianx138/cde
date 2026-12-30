@@ -1,8 +1,8 @@
 /* CDE Zero-Config Local CLI Agent Discovery & Runner (Orca-style, Zero External Deps)
  * Auto-detects locally installed & authenticated CLI coding/writing agents
- * (`claude`, `codex`, `gemini`, `opencode`) from PATH without requiring API keys.
- * Passes all user prompts strictly via stdin (never in shell argv) to prevent
- * command injection across Windows (.cmd) and POSIX shells.
+ * (`agy`, `claude`, `codex`, `gemini`, `opencode`) from PATH without API keys,
+ * discovers their available models dynamically, and passes all user prompts
+ * strictly via stdin (never in shell argv) to prevent command injection.
  */
 
 import { spawn } from 'node:child_process';
@@ -11,38 +11,144 @@ import path from 'node:path';
 
 export const AGENT_CATALOG = Object.freeze([
   {
+    id: 'agy',
+    name: 'Antigravity',
+    cmd: 'agy',
+    args: ['-p', '--output-format', 'text'],
+    modelFlag: '--model',
+    listModelsArgs: ['models'],
+    loginHint: 'agy',
+    installHint: '安装 Antigravity CLI (agy)',
+    fallbackModels: [
+      { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+      { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
+      { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+      { id: 'gemini-4-hydrogen-medium', label: 'Gemini Hydrogen (Medium)' },
+    ],
+  },
+  {
     id: 'claude',
     name: 'Claude Code',
     cmd: 'claude',
     args: ['-p', '--output-format', 'text'],
+    modelFlag: '--model',
     loginHint: 'claude',
     installHint: 'npm i -g @anthropic-ai/claude-code',
+    fallbackModels: [
+      { id: 'sonnet', label: 'Claude Sonnet' },
+      { id: 'opus', label: 'Claude Opus' },
+      { id: 'haiku', label: 'Claude Haiku' },
+    ],
   },
   {
     id: 'codex',
     name: 'Codex CLI',
     cmd: 'codex',
     args: ['exec', '-'],
+    modelFlag: '-m',
     loginHint: 'codex login',
     installHint: 'npm i -g @openai/codex',
+    fallbackModels: [
+      { id: 'gpt-5.4', label: 'GPT-5.4' },
+      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
+      { id: 'o3', label: 'o3' },
+    ],
   },
   {
     id: 'gemini',
     name: 'Gemini CLI',
     cmd: 'gemini',
     args: ['-p', ''],
+    modelFlag: '-m',
     loginHint: 'gemini',
     installHint: 'npm i -g @google/gemini-cli',
+    fallbackModels: [
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+    ],
   },
   {
     id: 'opencode',
     name: 'OpenCode',
     cmd: 'opencode',
     args: ['run'],
+    modelFlag: '-m',
+    listModelsArgs: ['models'],
     loginHint: 'opencode',
     installHint: 'npm i -g opencode-ai',
+    fallbackModels: [],
   },
 ]);
+
+export function sanitizeModelId(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 120) return '';
+  if (s.startsWith('-')) return '';
+  if (!/^[a-zA-Z0-9._:/-]+$/.test(s)) return '';
+  return s;
+}
+
+export function buildAgentSpawnArgs(spec, rawModel = '') {
+  const base = Array.isArray(spec?.args) ? [...spec.args] : [];
+  const model = sanitizeModelId(rawModel);
+  if (!model || !spec?.modelFlag) return base;
+
+  if (spec.id === 'codex') {
+    // `codex exec -m <model> -` (model flag must precede stdin `-`)
+    const dashIdx = base.lastIndexOf('-');
+    if (dashIdx >= 0) {
+      base.splice(dashIdx, 0, spec.modelFlag, model);
+      return base;
+    }
+  }
+  if (spec.id === 'gemini') {
+    return [spec.modelFlag, model, ...base];
+  }
+  return [...base, spec.modelFlag, model];
+}
+
+export function parseAgentModelsOutput(agentId, stdoutText) {
+  const text = stripAnsi(stdoutText || '');
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const seen = new Set();
+  const out = [];
+
+  for (const line of lines) {
+    if (/^fetching\b/i.test(line) || /^loading\b/i.test(line)) continue;
+    if (agentId === 'agy') {
+      const tabIdx = line.indexOf('\t');
+      if (tabIdx > 0) {
+        const id = sanitizeModelId(line.slice(0, tabIdx));
+        const label = line.slice(tabIdx + 1).trim();
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          out.push({ id, label: label || id });
+        }
+        continue;
+      }
+      const m = line.match(/^([a-zA-Z0-9._:/-]+)\s{2,}(.+)$/);
+      if (m) {
+        const id = sanitizeModelId(m[1]);
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          out.push({ id, label: m[2].trim() || id });
+        }
+      }
+      continue;
+    }
+
+    if (agentId === 'opencode') {
+      if (/\s/.test(line)) continue;
+      const id = sanitizeModelId(line);
+      if (id && id.includes('/') && !seen.has(id)) {
+        seen.add(id);
+        const short = id.split('/').slice(1).join('/');
+        out.push({ id, label: short || id });
+      }
+    }
+  }
+  return out;
+}
 
 export function classifyAgentError(agent, stderrText, exitCode) {
   const raw = stripAnsi(stderrText || '').trim();
@@ -132,11 +238,18 @@ function getSearchDirs(env = process.env, platform = process.platform) {
     const appData = env.APPDATA || '';
     if (appData) dirs.push(path.join(appData, 'npm'));
     const localAppData = env.LOCALAPPDATA || '';
-    if (localAppData) dirs.push(path.join(localAppData, 'Programs'));
+    if (localAppData) {
+      dirs.push(path.join(localAppData, 'agy', 'bin'));
+      dirs.push(path.join(localAppData, 'Programs'));
+    }
   } else {
     dirs.push('/opt/homebrew/bin', '/usr/local/bin');
     if (env.HOME) {
-      dirs.push(path.join(env.HOME, '.local', 'bin'), path.join(env.HOME, '.npm-global', 'bin'));
+      dirs.push(
+        path.join(env.HOME, '.agy', 'bin'),
+        path.join(env.HOME, '.local', 'bin'),
+        path.join(env.HOME, '.npm-global', 'bin'),
+      );
     }
   }
 
@@ -162,9 +275,19 @@ export function findExecutable(cmd, { env = process.env, platform = process.plat
   return null;
 }
 
+const modelCache = new Map();
+const modelInflight = new Map();
+
+export function getCachedAgentModels(agentId) {
+  const entry = modelCache.get(agentId);
+  return entry ? entry.models : null;
+}
+
 export function discoverLocalAgents({ env = process.env, platform = process.platform } = {}) {
   const agents = AGENT_CATALOG.map((item) => {
     const resolvedPath = findExecutable(item.cmd, { env, platform });
+    const cached = getCachedAgentModels(item.id);
+    const models = cached && cached.length ? cached : (item.fallbackModels || []);
     return {
       id: item.id,
       name: item.name,
@@ -172,6 +295,9 @@ export function discoverLocalAgents({ env = process.env, platform = process.plat
       available: Boolean(resolvedPath),
       path: resolvedPath || '',
       installHint: item.installHint,
+      supportsLiveModels: Boolean(item.listModelsArgs),
+      modelsLive: Boolean(cached && cached.length),
+      models,
     };
   });
   const firstReady = agents.find((a) => a.available);
@@ -179,6 +305,99 @@ export function discoverLocalAgents({ env = process.env, platform = process.plat
     agents,
     defaultAgentId: firstReady ? firstReady.id : null,
   };
+}
+
+export function listAgentModels(agentId, {
+  refresh = false,
+  timeoutMs = 15_000,
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  const spec = AGENT_CATALOG.find((a) => a.id === agentId);
+  if (!spec) {
+    return Promise.resolve({ agentId, models: [], live: false, error: `Unknown agent: ${agentId}` });
+  }
+  if (!spec.listModelsArgs) {
+    return Promise.resolve({ agentId: spec.id, models: spec.fallbackModels || [], live: false });
+  }
+  if (modelInflight.has(spec.id)) return modelInflight.get(spec.id);
+  if (!refresh) {
+    const cached = modelCache.get(spec.id);
+    if (cached && cached.models.length && Date.now() - cached.fetchedAt < 5 * 60_000) {
+      return Promise.resolve({ agentId: spec.id, models: cached.models, live: true });
+    }
+  }
+
+  const execPath = findExecutable(spec.cmd, { env, platform });
+  if (!execPath || /["\r\n]/.test(execPath)) {
+    return Promise.resolve({ agentId: spec.id, models: spec.fallbackModels || [], live: false });
+  }
+
+  const task = new Promise((resolve) => {
+    const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(execPath);
+    let child;
+    try {
+      if (isWinBatch) {
+        const quotedArgs = spec.listModelsArgs.map(quoteWinCmdArg).join(' ');
+        const cmdLine = quotedArgs ? `""${execPath}" ${quotedArgs}"` : `""${execPath}""`;
+        child = spawn(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
+          env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        });
+      } else {
+        child = spawn(execPath, [...spec.listModelsArgs], {
+          env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        });
+      }
+    } catch {
+      resolve({ agentId: spec.id, models: spec.fallbackModels || [], live: false });
+      return;
+    }
+
+    let stdout = '';
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      killProcessTree(child, platform);
+      const fallback = modelCache.get(spec.id)?.models || spec.fallbackModels || [];
+      done({ agentId: spec.id, models: fallback, live: Boolean(modelCache.get(spec.id)) });
+    }, timeoutMs);
+
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 128_000) stdout += chunk;
+    });
+    child.on('error', () => {
+      done({ agentId: spec.id, models: spec.fallbackModels || [], live: false });
+    });
+    child.on('close', () => {
+      const parsed = parseAgentModelsOutput(spec.id, stdout);
+      if (parsed.length) {
+        modelCache.set(spec.id, { models: parsed, fetchedAt: Date.now() });
+        done({ agentId: spec.id, models: parsed, live: true });
+      } else {
+        const fallback = modelCache.get(spec.id)?.models || spec.fallbackModels || [];
+        done({ agentId: spec.id, models: fallback, live: Boolean(modelCache.get(spec.id)) });
+      }
+    });
+  }).finally(() => {
+    if (modelInflight.get(spec.id) === task) {
+      modelInflight.delete(spec.id);
+    }
+  });
+
+  modelInflight.set(spec.id, task);
+  return task;
 }
 
 export function buildCreatorPrompt({
@@ -238,6 +457,7 @@ export function killProcessTree(child, platform = process.platform) {
 
 export function spawnLocalAgent({
   agentId,
+  model = '',
   prompt,
   cwd,
   env = process.env,
@@ -255,10 +475,11 @@ export function spawnLocalAgent({
     throw new Error(`Invalid executable path for ${spec.name}`);
   }
 
+  const finalArgs = buildAgentSpawnArgs(spec, model);
   const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(execPath);
   let child;
   if (isWinBatch) {
-    const quotedArgs = spec.args.map(quoteWinCmdArg).join(' ');
+    const quotedArgs = finalArgs.map(quoteWinCmdArg).join(' ');
     const cmdLine = quotedArgs ? `""${execPath}" ${quotedArgs}"` : `""${execPath}""`;
     child = spawn(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
       cwd,
@@ -268,7 +489,7 @@ export function spawnLocalAgent({
       windowsVerbatimArguments: true,
     });
   } else {
-    child = spawn(execPath, [...spec.args], {
+    child = spawn(execPath, finalArgs, {
       cwd,
       env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -281,5 +502,5 @@ export function spawnLocalAgent({
     child.stdin.end(String(prompt || ''), 'utf8');
   }
 
-  return { child, agent: spec };
+  return { child, agent: spec, model: sanitizeModelId(model) };
 }

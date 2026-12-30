@@ -2143,17 +2143,17 @@ body.resizing * {
 
 .ap-body {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  min-height: 148px;
-  max-height: 220px;
+  grid-template-columns: 42px minmax(0, 1fr);
+  min-height: 184px;
+  max-height: 280px;
 }
 .ap-rail {
   border-right: 1px solid var(--line-soft);
-  padding: 6px 4px;
+  padding: 6px 5px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   background: var(--surface-alt);
 }
 .ap-rail-btn {
@@ -2169,10 +2169,17 @@ body.resizing * {
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  position: relative;
 }
 .ap-rail-btn:hover { background: rgba(0, 0, 0, 0.05); color: var(--t1); }
 .ap-rail-btn.active { background: var(--surface); color: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
-.ap-rail-btn svg { width: 14px; height: 14px; }
+.ap-rail-btn.offline { opacity: 0.4; }
+.ap-rail-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ap-loading-note {
+  padding: 6px 9px;
+  font-size: 11px;
+  color: var(--t4);
+}
 
 .ap-list {
   padding: 5px;

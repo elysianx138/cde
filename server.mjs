@@ -16,6 +16,7 @@ import {
   discoverLocalAgents,
   killProcessTree,
   launchAgentLoginTerminal,
+  listAgentModels,
   spawnLocalAgent,
   stripAnsi,
 } from './agent-runner.mjs';
@@ -1037,6 +1038,14 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, discovery);
     }
 
+    const agentModelsMatch = req.method === 'GET' && pathname.match(/^\/api\/agents\/([a-z0-9_-]+)\/models$/i);
+    if (agentModelsMatch) {
+      const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+      const result = await listAgentModels(agentModelsMatch[1], { refresh });
+      if (result.error) return sendJson(res, 404, { error: result.error });
+      return sendJson(res, 200, result);
+    }
+
     if (req.method === 'POST' && pathname === '/api/agent/login') {
       let payload;
       try {
@@ -1067,8 +1076,9 @@ const server = http.createServer(async (req, res) => {
       const discovery = discoverLocalAgents();
       const agentId = String(payload.agentId || discovery.defaultAgentId || '').trim();
       if (!agentId) {
-        return sendJson(res, 503, { error: '未检测到本机 CLI Agent（支持 Claude Code / Codex / Gemini / OpenCode）' });
+        return sendJson(res, 503, { error: '未检测到本机 CLI Agent（支持 Antigravity / Claude Code / Codex / Gemini / OpenCode）' });
       }
+      const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
 
       let stylePreview = '';
       if (payload.includeStyle !== false) {
@@ -1087,6 +1097,7 @@ const server = http.createServer(async (req, res) => {
       try {
         spawned = spawnLocalAgent({
           agentId,
+          model: requestedModel,
           prompt: fullPrompt,
           cwd: fs.existsSync(ARTICLES_DIR) ? ARTICLES_DIR : WORKSPACE_ROOT,
         });
@@ -1094,7 +1105,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 503, { error: err instanceof Error ? err.message : 'Agent 启动失败' });
       }
 
-      const { child, agent } = spawned;
+      const { child, agent, model: resolvedModel } = spawned;
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
@@ -1131,7 +1142,7 @@ const server = http.createServer(async (req, res) => {
         }
       });
 
-      sendEvent('start', { agentId: agent.id, name: agent.name });
+      sendEvent('start', { agentId: agent.id, name: agent.name, model: resolvedModel || '' });
 
       child.stdout?.setEncoding('utf8');
       child.stdout?.on('data', (chunk) => {
