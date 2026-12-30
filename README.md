@@ -3,39 +3,55 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/elysianx138/cde/releases/latest"><img src="https://img.shields.io/github/v/release/elysianx138/cde?style=flat-square&color=111111" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/kernel%20deps-0-188038?style=flat-square" alt="Zero Kernel Dependencies" />
+  <img src="https://img.shields.io/badge/node-%3E%3D20-333336?style=flat-square" alt="Node.js >= 20" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-555555?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p align="center">
   <a href="README_ZH.md"><strong>简体中文</strong></a> ·
+  <a href="https://github.com/elysianx138/cde/releases/latest"><strong>Download Desktop</strong></a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#plugins">Plugins</a> ·
   <a href="#keys">Keys</a> ·
   <a href="ARCHITECTURE.md">Architecture</a> ·
-  <a href="LICENSE">MIT</a>
+  <a href="HANDOFF.md">AI Handoff</a>
 </p>
 
 <br/>
 
-Programmers got Zed, Cursor, and terminals.
-Writers got five browser tabs, broken paste formatting, and screenshots dragged into a chat box.
+Programmers got **Zed**, **Cursor**, and **Orca**.
+Creators got five browser tabs, broken paste formatting, image-host tax, and screenshots dragged into a chat box.
 
-**CDE** is a local-first workbench that wires the whole content loop onto one desk — **trends → voice → draft → publish → real analytics** — without copying a single repo, taking your passwords, or shipping your drafts to a cloud.
+**CDE (Creator Development Environment)** is a local-first AI workbench that brings the entire content lifecycle onto one calm desk — **Vault → Write & AI Co-Create → Protocol-Compiled Publish → Embedded Browser → Real Analytics** — without shipping your drafts to a cloud, asking for API keys, or locking you into a proprietary format.
 
-It doesn't replace the tools you already like. It hosts them.
+---
 
-```text
-  01 RADAR      TrendRadar / RSSHub / any MCP
-       │
-  02 STYLE      plain Markdown voice cards in profiles/
-       │
-  03 WRITE      live-highlighted MD, real local images, phone preview
-       │
-  04 PUBLISH    doocs/md · doocs/cose · Ghost · your own script
-       │
-  05 REVIEW     c7s (WeChat & X deltas, long-tail reads, MCP)
-       └─────────────────────────────────────── feeds back into 01
-```
+### Why CDE?
+
+| Pain Point | Traditional Creator Stack | CDE (`v0.3.0`) |
+| :--- | :--- | :--- |
+| **Manuscript Storage** | Scattered across cloud editors & browser drafts | **Local Obsidian-style Vault** — arbitrary folders, drag-and-drop tree, portable YAML Frontmatter & relative `./image.png` |
+| **AI Co-Creation** | Copy-paste drafts into web chatboxes, manage API keys | **Zero-Config Split Canvas** — auto-discovers local **Antigravity (`agy`) / Claude / Codex / Gemini / OpenCode** with real model catalogs, reasoning effort, `@` refs, `/` commands, direct file editing & 1-click undo |
+| **Cross-Platform Formatting** | Breaks differently on WeChat, Zhihu, Toutiao, CSDN… | **Protocol Compiler (`protocols/*.json`)** — single Markdown AST compiled deterministically per platform, verified by a built-in Acid Test |
+| **Local Images** | Pay for an image host or re-upload every image manually | **Zero-Image-Host Publishing** — drag/paste local images; Desktop engine uploads them natively via segmented OS clipboard paste |
+| **Final Tweaks & Login** | Alt-Tab across 9 browser tabs after publishing | **Embedded `WebContentsView` Browser** — shares the `persist:cde-platforms` session with the 9-platform publisher |
+| **Core Architecture** | Heavy SaaS / opaque monolith | **Zero-Dependency Node.js ESM Microkernel** + thin Electron desktop shell with in-app SHA-256 verified auto-update |
 
 ---
 
 ## Quick Start
+
+### Option 1 — Desktop App (Recommended)
+
+Download the latest installer from **[GitHub Releases](https://github.com/elysianx138/cde/releases/latest)**:
+
+- **Windows**: `CDE-0.3.0-win-x64-Setup.exe` (installer) or `CDE-0.3.0-win-x64-Portable.exe` (portable)
+- **macOS**: `CDE-0.3.0-mac-arm64.dmg`
+
+Desktop builds unlock **native 9-platform zero-image-host publishing**, the **embedded shared-session browser**, **Vault folder switcher**, and **in-app auto-updates**.
+
+### Option 2 — Local Web Kernel (30 Seconds, Zero `npm install`)
 
 ```bash
 git clone https://github.com/elysianx138/cde.git
@@ -43,16 +59,34 @@ cd cde
 npm start
 ```
 
-Open `http://127.0.0.1:8820`. **Zero npm dependencies. Node.js ≥ 20.**
+Open `http://127.0.0.1:8820`. **Zero external npm dependencies. Requires Node.js ≥ 20.**
 
-Point it at any folder of drafts with `CDE_WORKSPACE=/path/to/workspace`.
-Companion tools are optional — run what you want, leave the rest off:
+Point CDE at any local manuscript folder with `CDE_WORKSPACE=/path/to/vault`.
 
-| Service | Default port | Role |
-| :--- | :--- | :--- |
-| [TrendRadar](https://github.com/sansan0/TrendRadar) | `:8080` | Multi-platform trending radar + MCP |
-| [doocs/md](https://github.com/doocs/md) | `:8800` | Mobile typesetting & handoff |
-| [c7s](https://github.com/elysianx138/c7s) | `:8810` | Local WeChat & X analytics + MCP |
+---
+
+## Core Architecture
+
+```text
+  01 VAULT      Recursive local folders, YAML Frontmatter, Smart Views (Active / Draft / Ready / Archived)
+       │
+  02 WRITE      CodeMirror 6 Live Preview + Docked Swappable AI Split Canvas (Antigravity / Claude / Codex / Gemini / OpenCode)
+       │
+  03 COMPILE    Semantic Markdown AST → 10 Platform Protocols (protocols/*.json) → Acid Test Conformance
+       │
+  04 PUBLISH    Desktop Native 9-Platform Publisher (zero image host) + Embedded Shared-Session Browser
+       │
+  05 LOOP       Optional companion plugins via MCP / HTTP: TrendRadar (:8080) · doocs/md (:8800) · c7s (:8810)
+```
+
+CDE never forks or hard-merges companion repos. External tools attach cleanly via manifests in `plugins/*.json`:
+
+| Companion | Default Port | Slot | Role |
+| :--- | :--- | :--- | :--- |
+| [TrendRadar](https://github.com/sansan0/TrendRadar) | `:8080` | `radar` | Multi-platform trending radar + MCP |
+| [doocs/md](https://github.com/doocs/md) | `:8800` | `publish` | Optional mobile typesetting handoff |
+| [doocs/cose](https://github.com/doocs/cose) | browser ext | `publish` | Browser-mode multi-platform sync fallback |
+| [c7s](https://github.com/elysianx138/c7s) | `:8810` | `analytics` | Local WeChat & X post-publish analytics + MCP |
 
 ---
 
@@ -60,47 +94,41 @@ Companion tools are optional — run what you want, leave the rest off:
 
 | Key | Action |
 | :--- | :--- |
-| `Ctrl / Cmd + K` | Command palette — jump anywhere, open any draft |
-| `Ctrl / Cmd + J` | Toggle AI drawer (Gemini / Antigravity) |
-| `Ctrl / Cmd + P` | Toggle mobile preview with real local images |
-| `Ctrl / Cmd + B` | Collapse manuscript list |
-| `Ctrl / Cmd + S` | Save |
-| `1` – `6` | Switch views (outside editor focus) |
+| `Ctrl / Cmd + K` | Command palette — switch views, jump to any draft, run actions |
+| `Ctrl / Cmd + J` | Toggle docked AI split canvas |
+| `Ctrl / Cmd + E` | Toggle CodeMirror 6 Live Preview / raw Markdown source |
+| `Ctrl / Cmd + P` | Toggle target-platform mobile preview |
+| `Ctrl / Cmd + B` | Collapse / expand Vault tree |
+| `Ctrl / Cmd + S` | Save current manuscript |
+| `@` / `/` in AI input | Attach Vault articles or style guide / run slash commands (`/polish`, `/titles`, `/critique`, `/lead`, `/clear`) |
+| `1` – `8` | Switch views (Write · Radar · Calendar · Review · Plugins · Agents · Browser · Profile) |
 
 ---
 
-## Plugins
+## Documentation & AI-Native Handoff
 
-Nothing is hardcoded into the kernel. Drop a manifest in `plugins/`:
+CDE separates **human showcase docs** from **AI context maps** (inspired by [Diátaxis](https://diataxis.fr/) and matklad's `ARCHITECTURE.md`):
 
-```json
-{
-  "id": "c7s-analytics",
-  "name": "c7s Creator Analytics",
-  "slot": "analytics",
-  "transport": "mcp",
-  "mcp": { "command": "npx", "args": ["-y", "@elysianx/c7s"] },
-  "ui": { "tabTitle": "Review", "url": "http://127.0.0.1:8810" },
-  "hooks": { "before_topic": ["get_account_overview", "get_recent_movers"] }
-}
-```
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — Bird's-eye view, Code Map (locate any feature without scanning the repo), and Architecture Decision Records (ADRs).
+- **[HANDOFF.md](HANDOFF.md)** — Compact SBAR snapshot + standardized cross-AI handoff protocol (for Claude, Codex, Gemini, Antigravity, or human maintainers).
+- **[AGENTS.md](AGENTS.md)** — Non-negotiable workspace invariants, security boundaries, and doc-drift rules.
+- **[protocols/README.md](protocols/README.md)** — Platform protocol specification & Acid Test conformance guide.
 
-Valid slots: `radar` · `style` · `agent` · `publish` · `analytics`.
-Run `npm test` to verify all plugin contracts, path-safety invariants, and assets.
+Run `npm test` to verify all 16 test suites (zero-dep boundary, path-traversal & SVG sandbox, protocol conformance, frontmatter, agent runner, desktop core, and doc-drift checks).
 
 ---
 
 ## Roadmap
 
-- **`v0.1` (now)** — Zero-dependency kernel, 52px icon rail, hairline grid, live Markdown highlighting, real local image previews, `Ctrl+K` palette, `TrendRadar` slot, CI & ruleset.
-- **`v0.2`** — Stream local CLI agents (**Gemini / Antigravity** first) directly inside the drawer with auto-mounted MCP servers.
-- **`v0.3`** — Unified `project.json` for **articles + video** cross-posting (taking the best ideas from [mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian)).
-- **`v1.0`** — Optional Tauri/Electron shell with embedded Webviews for non-CLI creators.
+- **`v0.1` ✅** — Zero-dependency kernel, Swiss hairline UI, live Markdown preview, `Ctrl+K` palette, plugin slots, CI.
+- **`v0.2` ✅** — Electron desktop shell, 10 platform protocols + Acid Test, native 9-platform publisher, mascot splash & recovery, SHA-256 verified in-app updater.
+- **`v0.3` ✅ (current)** — CodeMirror 6 Live Preview, Obsidian-style Vault + YAML Frontmatter + Smart Views, zero-image-host local image publishing, Orca-style zero-config multi-agent split canvas (Antigravity `agy` / Claude / Codex / Gemini / OpenCode with real model catalogs, reasoning effort & direct file editing), and embedded shared-session `WebContentsView` browser.
+- **`v0.4` (next)** — Persistent ACP / App-Server agent sessions (sub-second first-token streaming, collapsible Thinking & tool-call cards, inline Diff accept/reject) + Desktop Protocol DOM Inspector.
 
 ---
 
 ## Credits
 
-Built alongside and inspired by [TrendRadar](https://github.com/sansan0/TrendRadar), [doocs/md](https://github.com/doocs/md), [doocs/cose](https://github.com/doocs/cose), [mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian), [Zed](https://zed.dev), and [Ulysses](https://ulysses.app).
+Built alongside and inspired by [stablyai/orca](https://github.com/stablyai/orca) (MIT — multi-agent UX & official provider icon assets), [TrendRadar](https://github.com/sansan0/TrendRadar), [doocs/md](https://github.com/doocs/md), [doocs/cose](https://github.com/doocs/cose), [mdldm-maitian](https://github.com/CzzzzzzJ/mdldm-maitian), [Zed](https://zed.dev), and [Obsidian](https://obsidian.md).
 
 MIT © [elysianx138](LICENSE)

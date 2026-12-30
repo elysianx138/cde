@@ -1516,7 +1516,7 @@ test('desktop/browser-core.mjs normalizes URLs safely, blocks loopback/schemes, 
 });
 
 test('core documentation, license, and SVG assets exist and are well-formed', () => {
-  for (const rel of ['README.md', 'README_ZH.md', 'ARCHITECTURE.md', 'AGENTS.md', 'LICENSE', 'assets/logo.svg', 'assets/banner.svg']) {
+  for (const rel of ['README.md', 'README_ZH.md', 'ARCHITECTURE.md', 'HANDOFF.md', 'AGENTS.md', 'LICENSE', 'assets/logo.svg', 'assets/banner.svg']) {
     const full = path.join(ROOT, rel);
     assert.ok(fs.existsSync(full), `missing required file: ${rel}`);
     assert.ok(fs.statSync(full).size > 0, `empty file: ${rel}`);
@@ -1524,5 +1524,27 @@ test('core documentation, license, and SVG assets exist and are well-formed', ()
   for (const rel of ['assets/logo.svg', 'assets/banner.svg']) {
     const svg = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assertWellFormedSvg(svg, rel);
+  }
+});
+
+test('Doc-Drift Gate: HANDOFF.md stays compact with SBAR schema and all referenced repo paths exist', () => {
+  const handoffText = fs.readFileSync(path.join(ROOT, 'HANDOFF.md'), 'utf8');
+  const handoffLines = handoffText.split(/\r?\n/).length;
+  assert.ok(handoffLines <= 180, `HANDOFF.md must stay <= 180 lines for progressive disclosure (got ${handoffLines})`);
+  for (const heading of ['SBAR Snapshot', 'Task → File Router', 'Standard Maintenance Protocol']) {
+    assert.ok(handoffText.includes(heading), `HANDOFF.md missing required section: ${heading}`);
+  }
+
+  const REPO_PATH_RE = /`((?:desktop|public|protocols|plugins|fixtures|tests|editor-bundle|assets|\.github)\/[a-zA-Z0-9._/-]+\.(?:mjs|cjs|js|json|html|css|md|yml|png|svg)|(?:server|agent-runner)\.mjs|(?:README|README_ZH|ARCHITECTURE|HANDOFF|AGENTS)\.md|package\.json)`/g;
+  for (const docName of ['HANDOFF.md', 'ARCHITECTURE.md']) {
+    const text = fs.readFileSync(path.join(ROOT, docName), 'utf8');
+    let match;
+    while ((match = REPO_PATH_RE.exec(text)) !== null) {
+      const refPath = match[1];
+      assert.ok(
+        fs.existsSync(path.join(ROOT, refPath)),
+        `Doc-Drift in ${docName}: referenced path does not exist on disk -> ${refPath}`,
+      );
+    }
   }
 });
