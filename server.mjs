@@ -1012,6 +1012,9 @@ const server = http.createServer(async (req, res) => {
       } catch {
         return sendJson(res, 400, { error: 'Invalid JSON payload' });
       }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return sendJson(res, 400, { error: 'Payload must be a JSON object' });
+      }
       let existing;
       try {
         existing = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
@@ -1019,7 +1022,10 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 500, { error: 'Failed to read protocol manifest' });
       }
       const nextCaps = { ...(existing.capabilities || {}) };
-      if (payload.capabilities && typeof payload.capabilities === 'object') {
+      if (payload.capabilities !== undefined) {
+        if (!payload.capabilities || typeof payload.capabilities !== 'object' || Array.isArray(payload.capabilities)) {
+          return sendJson(res, 400, { error: 'capabilities must be an object' });
+        }
         const c = payload.capabilities;
         if (typeof c.dropLeadingH1 === 'boolean') nextCaps.dropLeadingH1 = c.dropLeadingH1;
         if (typeof c.allowSection === 'boolean') nextCaps.allowSection = c.allowSection;
@@ -1042,7 +1048,7 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const nextQuirks = Array.isArray(payload.quirks)
-        ? payload.quirks.map((q) => String(q || '').trim()).filter(Boolean).slice(0, 12)
+        ? payload.quirks.map((q) => String(q || '').trim().slice(0, 200)).filter(Boolean).slice(0, 12)
         : existing.quirks;
       const updated = {
         ...existing,
@@ -1053,7 +1059,11 @@ const server = http.createServer(async (req, res) => {
         capabilities: nextCaps,
         ...(Array.isArray(nextQuirks) ? { quirks: nextQuirks } : {}),
       };
-      fs.writeFileSync(targetFile, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+      try {
+        fs.writeFileSync(targetFile, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+      } catch {
+        return sendJson(res, 500, { error: 'Failed to save protocol manifest' });
+      }
       return sendJson(res, 200, { protocol: { ...updated, file: `${protoId}.json` } });
     }
 

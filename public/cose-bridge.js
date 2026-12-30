@@ -274,7 +274,7 @@ export function createCoseBridge(win = globalThis.window) {
     const native = getNativeCose();
     if (native && typeof native.getPlatforms === 'function') {
       try {
-        const platforms = native.getPlatforms();
+        const platforms = await native.getPlatforms();
         if (Array.isArray(platforms)) {
           connected = true;
           emitState();
@@ -346,12 +346,12 @@ export function createCoseBridge(win = globalThis.window) {
     return [];
   }
 
-  function addTask(taskData, onProgress, onComplete) {
+  async function addTask(taskData, onProgress, onComplete) {
     const native = getNativeCose();
     if (!native || typeof native.addTask !== 'function') {
-      return Promise.reject(new Error('COSE 扩展未连接'));
+      throw new Error('COSE 扩展未连接');
     }
-    return Promise.resolve(native.addTask(taskData, onProgress, onComplete));
+    return native.addTask(taskData, onProgress, onComplete);
   }
 
   async function checkStatuses(platformIds, { timeoutMs = 15000, signal } = {}) {
@@ -474,7 +474,7 @@ export function createCoseBridge(win = globalThis.window) {
   }
 
   return {
-    isAvailable: () => connected || hasNativeApi(),
+    isAvailable: () => connected,
     hasNativeApi,
     probe,
     detectAccountsProgressive,

@@ -1589,6 +1589,133 @@ test('built-in publish plugin manifest is valid and default', () => {
   assert.equal(manifest.default, true);
 });
 
+test('cose-bridge.js supports native window.$cose API, progressive detection, logout, addTask, and revocation', async () => {
+  const listeners = new Map();
+  let taskCalled = null;
+  let logoutCalled = null;
+  const fakeWin = {
+    location: { origin: 'http://127.0.0.1:8820' },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+    postMessage() {},
+    $cose: {
+      async getPlatforms() {
+        return [{ uid: 'wechat', type: 'wechat', title: '微信公众号', icon: 'https://mp.weixin.qq.com/favicon.ico' }];
+      },
+      async getLogoutPlatforms() {
+        return ['wechat'];
+      },
+      async clearPlatformSession(id, locale) {
+        logoutCalled = { id, locale };
+        return { status: 'cleared' };
+      },
+      getAccountsProgressive(onAccount, onComplete) {
+        onAccount({ uid: 'wechat', type: 'wechat', title: '微信公众号', displayName: 'Tester', loggedIn: true }, 1, 1);
+        onComplete();
+      },
+      addTask(data, onProgress, onComplete) {
+        taskCalled = data;
+        onProgress({ accounts: [{ uid: 'wechat', type: 'wechat', title: '微信公众号', status: 'done', editResp: { draftLink: 'https://mp.weixin.qq.com/draft/1' } }] });
+        onComplete();
+      },
+    },
+  };
+
+  const bridge = createCoseBridge(fakeWin);
+  assert.equal(bridge.hasNativeApi(), true);
+  assert.equal(bridge.isAvailable(), true);
+
+  const probe = await bridge.probe();
+  assert.equal(probe.connected, true);
+  assert.equal(probe.mode, 'native');
+  assert.equal(probe.platforms.length, 1);
+
+  const logoutList = await bridge.getLogoutPlatforms();
+  assert.deepEqual(logoutList, ['wechat']);
+
+  const detected = [];
+  let completed = false;
+  const started = bridge.detectAccountsProgressive({
+    onAccount(acc) { detected.push(acc); },
+    onComplete() { completed = true; },
+  });
+  assert.equal(started, true);
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].displayName, 'Tester');
+  assert.equal(completed, true);
+
+  const progress = [];
+  let taskDone = false;
+  await bridge.addTask(
+    { post: { title: 'T', content: '<p>Hi</p>', markdown: 'Hi', thumb: '', desc: 'Hi' }, accounts: detected },
+    (st) => progress.push(st),
+    () => { taskDone = true; },
+  );
+  assert.equal(taskCalled.post.title, 'T');
+  assert.equal(progress.length, 1);
+  assert.equal(taskDone, true);
+
+  const logoutRes = await bridge.clearPlatformSession('wechat', 'zh-CN');
+  assert.equal(logoutRes.status, 'cleared');
+  assert.deepEqual(logoutCalled, { id: 'wechat', locale: 'zh-CN' });
+
+  // Revocation event must flip isAvailable() to false even though win.$cose still exists
+  listeners.get('cose-access-revoked')?.();
+  assert.equal(bridge.isAvailable(), false);
+  bridge.destroy();
+});
+
+test('server.mjs PUT /api/protocols/:id enforces JSON object validation, enum allowlists, and path safety', async () => {
+  const srv = net.createServer();
+  const port = await new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+
+  const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
+    env: { ...process.env, CDE_HOST: '127.0.0.1', CDE_PORT: String(port) },
+    stdio: 'ignore',
+  });
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch(`${base}/api/health`);
+        if (r.ok) { ready = true; break; }
+      } catch { /* wait */ }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(ready, 'server failed to start');
+
+    const rTraversal = await fetch(`${base}/api/protocols/..%2Fpackage`, { method: 'PUT', body: '{}' });
+    assert.equal(rTraversal.status, 404);
+
+    const rMissing = await fetch(`${base}/api/protocols/nonexistent_plat`, { method: 'PUT', body: '{}' });
+    assert.equal(rMissing.status, 404);
+
+    const rNull = await fetch(`${base}/api/protocols/wechat`, { method: 'PUT', body: 'null' });
+    assert.equal(rNull.status, 400);
+
+    const rArr = await fetch(`${base}/api/protocols/wechat`, { method: 'PUT', body: '[]' });
+    assert.equal(rArr.status, 400);
+
+    const rBadJson = await fetch(`${base}/api/protocols/wechat`, { method: 'PUT', body: '{bad' });
+    assert.equal(rBadJson.status, 400);
+
+    const rBadEnum = await fetch(`${base}/api/protocols/wechat`, {
+      method: 'PUT',
+      body: JSON.stringify({ capabilities: { styleMode: 'invalid-mode' } }),
+    });
+    assert.equal(rBadEnum.status, 400);
+  } finally {
+    child.kill();
+  }
+});
+
 test('core documentation, license, and SVG assets exist and are well-formed', () => {
   for (const rel of ['README.md', 'README_ZH.md', 'ARCHITECTURE.md', 'AGENTS.md', 'LICENSE', 'assets/logo.svg', 'assets/banner.svg']) {
     const full = path.join(ROOT, rel);

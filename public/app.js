@@ -2571,10 +2571,16 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
     taskBody.hidden = false;
     $('pubNotice').hidden = true;
     renderPublishTaskView();
-    cancelBtn.textContent = state.publish.syncing ? '返回' : '关闭';
+    cancelBtn.textContent = '关闭';
     if (state.publish.syncing) {
-      runBtn.disabled = state.publish.stopping;
-      runBtn.textContent = state.publish.stopping ? '停止中…' : '停止';
+      const canCancel = isDesktopMode() || Boolean(state.publish.abortCtrl);
+      if (canCancel) {
+        runBtn.disabled = state.publish.stopping;
+        runBtn.textContent = state.publish.stopping ? '停止中…' : '停止';
+      } else {
+        runBtn.disabled = true;
+        runBtn.textContent = '发布中…';
+      }
     } else {
       runBtn.disabled = false;
       runBtn.textContent = '完成';
@@ -2605,7 +2611,13 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
   const container = $('pubPlatformList');
 
   if (nativeCose) {
-    const html = COSE_CATEGORIES.map((cat) => {
+    const knownTypes = new Set(COSE_CATEGORIES.flatMap((c) => c.platforms));
+    const extraTypes = state.publish.coseAccounts.map((a) => a.type).filter((t) => t && !knownTypes.has(t));
+    const effectiveCats = extraTypes.length
+      ? [...COSE_CATEGORIES, { id: 'other', label: '其他', platforms: extraTypes }]
+      : COSE_CATEGORIES;
+
+    const html = effectiveCats.map((cat) => {
       const accounts = cat.platforms
         .map((type) => state.publish.coseAccounts.find((a) => a.type === type))
         .filter(Boolean);
@@ -2620,7 +2632,8 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
         const handle = coseAccountHandle(acc);
         const canCheck = Boolean(acc.loggedIn);
         const canLogout = state.publish.coseLogoutPlatforms.includes(acc.type);
-        const avatarHtml = acc.avatar ? `<img class="pub-avatar" src="${esc(acc.avatar)}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'" />` : '';
+        const safeAvatar = safeExternalUrl(acc.avatar || '');
+        const avatarHtml = safeAvatar ? `<img class="pub-avatar" src="${esc(safeAvatar)}" alt="" referrerpolicy="no-referrer" />` : '';
         let rightHtml = '';
         if (acc.isChecking) {
           rightHtml = '<span class="pub-handle">检测中…</span>';
@@ -2636,7 +2649,7 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
           <div class="pub-item">
             <input type="checkbox" id="pub-chk-${esc(acc.type)}" data-cose-toggle="${esc(acc.type)}" ${acc.checked && canCheck ? 'checked' : ''} ${canCheck ? '' : 'disabled'} />
             ${renderPlatformIcon(acc.type, acc.icon)}
-            <span class="pub-name" title="${esc(acc.title)}">${esc(acc.title)}</span>
+            <label class="pub-name" for="pub-chk-${esc(acc.type)}" title="${esc(acc.title)}">${esc(acc.title)}</label>
             ${rightHtml}
           </div>`;
       }).join('');
@@ -2656,6 +2669,10 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
     }).join('');
     container.innerHTML = html;
 
+    container.querySelectorAll('img.pub-avatar').forEach((img) => {
+      img.addEventListener('error', () => { img.style.display = 'none'; }, { once: true });
+    });
+
     container.querySelectorAll('[data-pub-cat]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.pubCat;
@@ -2666,7 +2683,7 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
     });
     container.querySelectorAll('[data-pub-cat-all]').forEach((chk) => {
       chk.addEventListener('change', () => {
-        const cat = COSE_CATEGORIES.find((c) => c.id === chk.dataset.pubCatAll);
+        const cat = effectiveCats.find((c) => c.id === chk.dataset.pubCatAll);
         if (!cat) return;
         for (const acc of state.publish.coseAccounts) {
           if (cat.platforms.includes(acc.type) && acc.loggedIn) acc.checked = chk.checked;
@@ -2685,7 +2702,11 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
       btn.addEventListener('click', async () => {
         const type = btn.dataset.coseLogout;
         try {
-          await coseBridge.clearPlatformSession(type, 'zh-CN');
+          const res = await coseBridge.clearPlatformSession(type, 'zh-CN');
+          if (res?.status !== 'cleared' && res?.status !== 'missing') {
+            showToast('退出登录失败');
+            return;
+          }
           const acc = state.publish.coseAccounts.find((a) => a.type === type);
           if (acc) {
             acc.loggedIn = false;
@@ -2728,6 +2749,10 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
           } else {
             rightHtml = `<button class="pub-inline-action" data-pub-open="${esc(p.id)}" type="button">登录</button>`;
           }
+        } else if (state.publish.coseConnected && state.publish.loginStatus[p.coseId || p.id]?.loggedIn) {
+          const info = state.publish.loginStatus[p.coseId || p.id];
+          const user = info.username ? `@${info.username}` : '已登录';
+          rightHtml = `<span class="pub-handle" style="color:var(--green);">${esc(user)}</span>`;
         } else {
           const loginUrl = safeExternalUrl(p.desktop?.loginUrl || COSE_LOGIN_URLS[p.coseId || p.id] || '');
           if (loginUrl) {
@@ -2892,7 +2917,7 @@ async function refreshPublishEngine() {
     }).catch(() => {});
     renderPublishModal();
 
-    coseBridge.detectAccountsProgressive({
+    const started = coseBridge.detectAccountsProgressive({
       onAccount(account) {
         if (seq !== state.publish.probeSeq || !account?.type) return;
         const idx = state.publish.coseAccounts.findIndex((a) => a.type === account.type);
@@ -2913,6 +2938,11 @@ async function refreshPublishEngine() {
         renderPublishModal();
       },
     });
+    if (!started) {
+      state.publish.checkingLogins = false;
+      state.publish.coseAccounts = state.publish.coseAccounts.map((a) => ({ ...a, isChecking: false }));
+      renderPublishModal();
+    }
     return;
   }
 
