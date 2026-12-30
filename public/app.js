@@ -3,7 +3,7 @@ import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
 import { assetUrl, parseMarkdownAst } from './publish.js';
 
-const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'profile'];
+const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'agents', 'profile'];
 const HEAT_COLORS = ['#eff2f5', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
 const IMG_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>';
 
@@ -58,6 +58,10 @@ const state = {
   plugins: [],
   agents: [],
   selectedAgentId: localStorage.getItem('cde.agentId') || '',
+  agentEffort: localStorage.getItem('cde.agentEffort') || 'balanced',
+  agentOpen: localStorage.getItem('cde.agentOpen') !== 'false',
+  agentSide: localStorage.getItem('cde.agentSide') === 'left' ? 'left' : 'right',
+  agentProviderFilter: 'all',
   agentStreaming: false,
   agentAbortCtrl: null,
   protocols: [],
@@ -329,38 +333,154 @@ const PLUGIN_SHORT_NAMES = {
   'style-local': 'Style',
 };
 
+const EFFORT_LEVELS = [
+  { id: 'light', label: '轻修' },
+  { id: 'balanced', label: '共创' },
+  { id: 'deep', label: '深改' },
+];
+const SEND_SVG = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+const STOP_SVG = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>';
+const CHECK_SVG = '<svg class="ap-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>';
+
+function getEffortInfo(id) {
+  return EFFORT_LEVELS.find((e) => e.id === id) || EFFORT_LEVELS[1];
+}
+
 function getActiveAgent() {
   return state.agents.find((a) => a.id === state.selectedAgentId && a.available)
     || state.agents.find((a) => a.available)
     || null;
 }
 
+function closeAgentPopover() {
+  if ($('agentPopover')) $('agentPopover').hidden = true;
+  $('btnAgentPicker')?.setAttribute('aria-expanded', 'false');
+}
+
+function renderAgentPopover() {
+  const rail = $('agentProviderRail');
+  const list = $('agentPickerList');
+  if (!rail || !list) return;
+
+  const railItems = [
+    { id: 'all', label: '全', title: '全部智能体' },
+    { id: 'claude', label: 'C', title: 'Claude Code' },
+    { id: 'codex', label: 'X', title: 'Codex CLI' },
+    { id: 'gemini', label: 'G', title: 'Gemini CLI' },
+    { id: 'opencode', label: 'O', title: 'OpenCode' },
+  ];
+  rail.innerHTML = railItems.map((it) => `
+    <button class="ap-rail-btn ${state.agentProviderFilter === it.id ? 'active' : ''}" data-ap-prov="${it.id}" type="button" title="${esc(it.title)}">${esc(it.label)}</button>`).join('');
+  rail.querySelectorAll('[data-ap-prov]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.agentProviderFilter = btn.dataset.apProv;
+      renderAgentPopover();
+    });
+  });
+
+  const q = ($('agentPickerSearch')?.value || '').trim().toLowerCase();
+  const active = getActiveAgent();
+  const filtered = state.agents.filter((a) => {
+    if (state.agentProviderFilter !== 'all' && a.id !== state.agentProviderFilter) return false;
+    if (!q) return true;
+    return a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q);
+  });
+
+  list.innerHTML = filtered.map((a) => {
+    const isSelected = active && a.id === active.id;
+    return `
+      <button class="ap-item ${isSelected ? 'active' : ''}" data-pick-agent="${esc(a.id)}" type="button" ${a.available ? '' : 'disabled'}>
+        <i class="sb-dot ${a.available ? 'ok' : ''}"></i>
+        <span class="ap-item-name">${esc(a.name)}</span>
+        ${isSelected ? CHECK_SVG : (!a.available ? '<span class="ap-item-tag">未安装</span>' : '')}
+      </button>`;
+  }).join('') || '<div class="empty-line" style="padding:18px 8px;">无匹配智能体</div>';
+
+  list.querySelectorAll('[data-pick-agent]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.selectedAgentId = btn.dataset.pickAgent;
+      try { localStorage.setItem('cde.agentId', state.selectedAgentId); } catch { /* ignore */ }
+      closeAgentPopover();
+      renderAgentUi();
+    });
+  });
+
+  const efIdx = Math.max(0, EFFORT_LEVELS.findIndex((e) => e.id === state.agentEffort));
+  if ($('effortSlider')) $('effortSlider').value = String(efIdx);
+  if ($('effortLabel')) $('effortLabel').textContent = EFFORT_LEVELS[efIdx].label;
+}
+
+function renderAgentsConfigView() {
+  const list = $('agentsConfigList');
+  if (!list) return;
+  const active = getActiveAgent();
+  list.innerHTML = state.agents.map((a) => {
+    const isDefault = active && a.id === active.id;
+    return `
+      <div class="ledger-row plugin-row">
+        <div class="lg-title">${esc(a.name)}</div>
+        <div class="lg-sub">${esc(a.available ? a.path : `安装：${a.installHint}`)}</div>
+        <span class="lg-state ${a.available ? 'online' : ''}"><i class="sb-dot ${a.available ? 'ok' : ''}"></i>${a.available ? (isDefault ? '当前默认' : '已就绪') : '未安装'}</span>
+        <div class="agent-cfg-actions">
+          ${a.available
+            ? `${!isDefault ? `<button class="ai-act-btn" data-cfg-default="${esc(a.id)}" type="button">设为默认</button>` : ''}<button class="ai-act-btn" data-cfg-login="${esc(a.id)}" type="button">终端登录</button>`
+            : `<button class="ai-act-btn" data-cfg-copy="${esc(a.installHint)}" type="button">复制安装命令</button>`}
+        </div>
+      </div>`;
+  }).join('') || '<div class="empty-line">正在检测本机 CLI…</div>';
+
+  list.querySelectorAll('[data-cfg-default]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedAgentId = btn.dataset.cfgDefault;
+      try { localStorage.setItem('cde.agentId', state.selectedAgentId); } catch { /* ignore */ }
+      renderAgentUi();
+      showToast('已切换默认智能体');
+    });
+  });
+  list.querySelectorAll('[data-cfg-login]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const r = await fetch('/api/agent/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agentId: btn.dataset.cfgLogin }),
+        });
+        const d = await r.json().catch(() => ({}));
+        showToast(r.ok && d.ok ? '已弹出终端窗口，完成授权即可' : (d.message || d.error || '无法打开终端'), 2600);
+      } catch {
+        showToast('无法打开登录终端');
+      }
+    });
+  });
+  list.querySelectorAll('[data-cfg-copy]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ok = await copyPlainText(btn.dataset.cfgCopy);
+      showToast(ok ? '已复制安装命令' : '复制失败');
+    });
+  });
+}
+
 function renderAgentUi() {
-  const select = $('agentSelect');
   const dot = $('aiAgentDot');
   const active = getActiveAgent();
   if (active && state.selectedAgentId !== active.id) {
     state.selectedAgentId = active.id;
   }
+  const ef = getEffortInfo(state.agentEffort);
 
-  if (select) {
-    if (!state.agents.length) {
-      select.innerHTML = '<option value="">正在检测本机 Agent…</option>';
-    } else {
-      select.innerHTML = state.agents.map((a) => {
-        const label = a.available ? a.name : `${a.name}（未安装）`;
-        const selected = active && a.id === active.id ? 'selected' : '';
-        const disabled = a.available ? '' : 'disabled';
-        return `<option value="${esc(a.id)}" ${selected} ${disabled}>${esc(label)}</option>`;
-      }).join('');
-      if (!active) {
-        select.innerHTML = `<option value="" selected>未检测到本机 Agent</option>${select.innerHTML}`;
-      }
-    }
+  if ($('agentPickerLabel')) {
+    $('agentPickerLabel').textContent = active ? active.name : '未检测到智能体';
+  }
+  if ($('agentEffortBadge')) {
+    $('agentEffortBadge').textContent = ef.label;
   }
   if (dot) {
     dot.classList.toggle('ok', Boolean(active));
   }
+  renderAgentPopover();
+  if (state.view === 'agents') renderAgentsConfigView();
 
   const box = $('aiMessages');
   if (box && box.children.length === 0 && state.agents.length > 0) {
@@ -368,14 +488,14 @@ function renderAgentUi() {
       box.innerHTML = `
         <div class="ai-msg">
           <div class="ai-msg-head">${esc(active.name)} · 本机零配置就绪</div>
-          <div class="ai-msg-body">已自动复用你本机已登录的 ${esc(active.name)}，无需填写 API Key。直接输入改稿要求或点击上方快捷指令即可开始。</div>
+          <div class="ai-msg-body">已与当前稿件并排共创，无需填写 API Key。下方可随时切换本机智能体与「轻修 / 共创 / 深改」强度。</div>
         </div>`;
     } else {
       const hints = state.agents.map((a) => `<code>${esc(a.installHint)}</code>`).join('');
       box.innerHTML = `
         <div class="ai-empty">
-          <strong>未检测到本机 CLI Agent</strong><br/>
-          CDE 采用零配置模式（参考 Orca），直接复用本机已登录的 CLI。安装任意一个后点击右上角「重新检测」即可：
+          <strong>未检测到本机 CLI 智能体</strong><br/>
+          安装任意一个后点击左下角刷新即可零配置接入：
           ${hints}
         </div>`;
     }
@@ -428,10 +548,15 @@ async function runAgentChat(promptText) {
   const abortCtrl = new AbortController();
   state.agentStreaming = true;
   state.agentAbortCtrl = abortCtrl;
-  if (sendBtn) sendBtn.textContent = '停止';
+  if (sendBtn) {
+    sendBtn.classList.add('stopping');
+    sendBtn.innerHTML = STOP_SVG;
+    sendBtn.title = '停止生成';
+  }
 
   let fullReply = '';
   let hasError = false;
+  let errorAuthInfo = null;
 
   try {
     const resp = await fetch('/api/agent/chat', {
@@ -439,6 +564,7 @@ async function runAgentChat(promptText) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         agentId: active.id,
+        effort: state.agentEffort || 'balanced',
         prompt,
         title: $('titleInput').value || state.activeTitle || '',
         content: $('editor').value || '',
@@ -481,6 +607,9 @@ async function runAgentChat(promptText) {
           hasError = true;
           a.classList.add('err');
           bodyEl.textContent = parsed?.message || 'Agent 执行失败';
+          if (parsed?.authRequired) {
+            errorAuthInfo = { agentId: active.id, loginCmd: parsed.loginCmd || active.cmd };
+          }
         }
       }
     }
@@ -499,8 +628,38 @@ async function runAgentChat(promptText) {
   } finally {
     state.agentStreaming = false;
     state.agentAbortCtrl = null;
-    if (sendBtn) sendBtn.textContent = '发送';
-    if (!hasError && fullReply.trim()) {
+    if (sendBtn) {
+      sendBtn.classList.remove('stopping');
+      sendBtn.innerHTML = SEND_SVG;
+      sendBtn.title = '发送 (Enter)';
+    }
+    if (hasError && errorAuthInfo) {
+      const authBar = document.createElement('div');
+      authBar.className = 'ai-msg-actions';
+      authBar.innerHTML = `
+        <button class="ai-act-btn" data-act="login" type="button">打开终端登录</button>
+        <button class="ai-act-btn" data-act="copy-cmd" type="button">复制命令 (${esc(errorAuthInfo.loginCmd)})</button>`;
+      authBar.querySelector('[data-act="login"]').addEventListener('click', async () => {
+        try {
+          const r = await fetch('/api/agent/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ agentId: errorAuthInfo.agentId }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (r.ok && d.ok) showToast('已弹出终端窗口，完成登录后回到这里继续发送即可', 3000);
+          else showToast(d.message || d.error || `请在终端运行 ${errorAuthInfo.loginCmd}`);
+        } catch {
+          showToast(`请在终端运行 ${errorAuthInfo.loginCmd}`);
+        }
+      });
+      authBar.querySelector('[data-act="copy-cmd"]').addEventListener('click', async () => {
+        const ok = await copyPlainText(errorAuthInfo.loginCmd);
+        showToast(ok ? `已复制「${errorAuthInfo.loginCmd}」` : '复制失败');
+      });
+      a.appendChild(authBar);
+      box.scrollTop = box.scrollHeight;
+    } else if (!hasError && fullReply.trim()) {
       const actions = document.createElement('div');
       actions.className = 'ai-msg-actions';
       actions.innerHTML = `
@@ -587,6 +746,7 @@ function switchView(view) {
   if (view === 'calendar') renderCalendar();
   if (view === 'review') renderReview();
   if (view === 'plugins') renderPlugins();
+  if (view === 'agents') renderAgentsConfigView();
   if (view === 'profile') renderProfile();
 }
 
@@ -1483,25 +1643,49 @@ async function moveArticleToFolder(slug, targetFolder) {
   }
 }
 
+function applySplitLayout() {
+  const split = $('editorSplit');
+  const aiPane = $('aiDrawer');
+  const pvPane = $('previewPane');
+  const showPreview = state.previewOpen;
+  const showAgent = state.agentOpen && !showPreview;
+
+  if (pvPane) pvPane.hidden = !showPreview;
+  if (aiPane) aiPane.hidden = !showAgent;
+
+  split.classList.toggle('with-preview', showPreview);
+  split.classList.toggle('with-agent', showAgent);
+  split.classList.toggle('agent-left', showAgent && state.agentSide === 'left');
+
+  $('btnTogglePreview')?.classList.toggle('on', showPreview);
+  $('btnToggleAgent')?.classList.toggle('on', showAgent);
+  if ($('btnSwapAgent')) $('btnSwapAgent').hidden = !showAgent;
+}
+
 function togglePreview(force) {
   state.previewOpen = typeof force === 'boolean' ? force : !state.previewOpen;
-  $('previewPane').hidden = !state.previewOpen;
-  $('editorSplit').classList.toggle('with-preview', state.previewOpen);
-  $('btnTogglePreview').classList.toggle('on', state.previewOpen);
+  applySplitLayout();
   renderPreview();
   syncEditorHighlight();
 }
 
 function toggleAi(force) {
-  const next = typeof force === 'boolean' ? force : !$('aiDrawer').classList.contains('open');
-  $('aiDrawer').classList.toggle('open', next);
-  $('aiDrawer').setAttribute('aria-hidden', String(!next));
-  $('btnToggleAgent')?.classList.toggle('on', next);
+  const next = typeof force === 'boolean' ? force : !(state.agentOpen && !state.previewOpen);
+  state.agentOpen = next;
+  if (next) state.previewOpen = false;
+  try { localStorage.setItem('cde.agentOpen', String(state.agentOpen)); } catch { /* ignore */ }
+  applySplitLayout();
   if (next) {
     updateStatusBar();
     if (!state.agents.length) loadAgents();
-    $('aiInput').focus();
+    $('aiInput')?.focus();
   }
+}
+
+function swapAgentSide() {
+  state.agentSide = state.agentSide === 'left' ? 'right' : 'left';
+  try { localStorage.setItem('cde.agentSide', state.agentSide); } catch { /* ignore */ }
+  applySplitLayout();
 }
 
 /* Zed Command Palette */
@@ -1512,7 +1696,8 @@ function buildCommands() {
     { label: '切换到：日历', grp: '视图', key: '3', run: () => switchView('calendar') },
     { label: '切换到：复盘 (c7s)', grp: '视图', key: '4', run: () => switchView('review') },
     { label: '切换到：插件', grp: '视图', key: '5', run: () => switchView('plugins') },
-    { label: '切换到：我的', grp: '视图', key: '6', run: () => switchView('profile') },
+    { label: '切换到：Agent 配置', grp: '视图', key: '6', run: () => switchView('agents') },
+    { label: '切换到：我的', grp: '视图', key: '7', run: () => switchView('profile') },
     { label: '新建稿件', grp: '操作', key: '', run: () => createArticle('') },
     { label: '新建文件夹', grp: '操作', key: '', run: () => openFolderModal({ mode: 'create', parent: '' }) },
     { label: '保存当前稿件', grp: '操作', key: 'Ctrl S', run: saveArticle },
@@ -2513,17 +2698,41 @@ function bindEvents() {
   $('cmdBtn').addEventListener('click', openPalette);
   $('sbCmd').addEventListener('click', openPalette);
   $('btnToggleAgent')?.addEventListener('click', () => toggleAi());
+  $('btnSwapAgent')?.addEventListener('click', swapAgentSide);
+  $('btnSwapAgentInner')?.addEventListener('click', swapAgentSide);
+  $('btnOpenAgentsView')?.addEventListener('click', () => switchView('agents'));
   $('btnCloseAi').addEventListener('click', () => toggleAi(false));
-  $('agentSelect')?.addEventListener('change', (e) => {
-    state.selectedAgentId = e.target.value;
-    try { localStorage.setItem('cde.agentId', state.selectedAgentId); } catch { /* ignore */ }
-    renderAgentUi();
+  $('btnAgentPicker')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('agentPopover');
+    if (!pop) return;
+    const nextOpen = pop.hidden;
+    pop.hidden = !nextOpen;
+    $('btnAgentPicker').setAttribute('aria-expanded', String(nextOpen));
+    if (nextOpen) {
+      renderAgentPopover();
+      $('agentPickerSearch')?.focus();
+    }
   });
-  $('btnRefreshAgents')?.addEventListener('click', async () => {
+  $('agentPickerSearch')?.addEventListener('input', renderAgentPopover);
+  $('effortSlider')?.addEventListener('input', (e) => {
+    const idx = Number(e.target.value);
+    const chosen = EFFORT_LEVELS[idx] || EFFORT_LEVELS[1];
+    state.agentEffort = chosen.id;
+    try { localStorage.setItem('cde.agentEffort', chosen.id); } catch { /* ignore */ }
+    if ($('effortLabel')) $('effortLabel').textContent = chosen.label;
+    if ($('agentEffortBadge')) $('agentEffortBadge').textContent = chosen.label;
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#agentPickerAnchor')) closeAgentPopover();
+  });
+  const refreshAgents = async () => {
     await loadAgents();
     const active = getActiveAgent();
-    showToast(active ? `已检测到 ${active.name}` : '未检测到本机 CLI Agent');
-  });
+    showToast(active ? `已检测到 ${active.name}` : '未检测到本机 CLI 智能体');
+  };
+  $('btnRefreshAgents')?.addEventListener('click', (e) => { e.stopPropagation(); refreshAgents(); });
+  $('btnRefreshAgentsPage')?.addEventListener('click', refreshAgents);
   document.querySelectorAll('.ai-chip[data-ai-prompt]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (state.agentStreaming) return;
@@ -2704,13 +2913,13 @@ function bindEvents() {
       return;
     }
     if (e.key === 'Escape') {
-      if ($('statusMenu') && !$('statusMenu').hidden) closeStatusMenu();
+      if ($('agentPopover') && !$('agentPopover').hidden) closeAgentPopover();
+      else if ($('statusMenu') && !$('statusMenu').hidden) closeStatusMenu();
       else if (!$('updateMask').hidden) closeUpdateModal();
       else if (!$('publishMask').hidden) closePublishModal();
       else if (!$('folderModalMask').hidden) closeFolderModal();
       else if (!$('newArticleMask').hidden) closeNewArticleModal();
       else if (!$('paletteMask').hidden) closePalette();
-      else if ($('aiDrawer').classList.contains('open')) toggleAi(false);
       return;
     }
     const modalOpen = !$('updateMask').hidden || !$('publishMask').hidden || !$('folderModalMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
@@ -2727,14 +2936,18 @@ function initPaneResizers() {
   const root = document.documentElement;
   const savedListW = Number(localStorage.getItem('cde.listWidth'));
   const savedPrevW = Number(localStorage.getItem('cde.previewWidth'));
+  const savedAgentW = Number(localStorage.getItem('cde.agentWidth'));
   if (Number.isFinite(savedListW) && savedListW >= 180 && savedListW <= 480) {
     root.style.setProperty('--list-w', `${savedListW}px`);
   }
   if (Number.isFinite(savedPrevW) && savedPrevW >= 300 && savedPrevW <= 680) {
     root.style.setProperty('--preview-w', `${savedPrevW}px`);
   }
+  if (Number.isFinite(savedAgentW) && savedAgentW >= 280 && savedAgentW <= 640) {
+    root.style.setProperty('--agent-w', `${savedAgentW}px`);
+  }
 
-  const bindResizer = (el, { cssVar, storageKey, defaultW, minW, maxW, side }) => {
+  const bindResizer = (el, { cssVar, storageKey, defaultW, minW, maxW, getSide }) => {
     if (!el) return;
     el.addEventListener('dblclick', () => {
       root.style.setProperty(cssVar, `${defaultW}px`);
@@ -2746,6 +2959,7 @@ function initPaneResizers() {
       const startX = e.clientX;
       const paneEl = el.parentElement;
       const startW = paneEl ? paneEl.getBoundingClientRect().width : defaultW;
+      const side = typeof getSide === 'function' ? getSide() : 'left';
       el.classList.add('active');
       document.body.classList.add('resizing');
 
@@ -2775,7 +2989,7 @@ function initPaneResizers() {
     defaultW: 268,
     minW: 180,
     maxW: 480,
-    side: 'left',
+    getSide: () => 'left',
   });
   bindResizer($('resizerPreview'), {
     cssVar: '--preview-w',
@@ -2783,10 +2997,19 @@ function initPaneResizers() {
     defaultW: 416,
     minW: 300,
     maxW: 680,
-    side: 'right',
+    getSide: () => 'right',
+  });
+  bindResizer($('resizerAgent'), {
+    cssVar: '--agent-w',
+    storageKey: 'cde.agentWidth',
+    defaultW: 372,
+    minW: 280,
+    maxW: 640,
+    getSide: () => (state.agentSide === 'left' ? 'left' : 'right'),
   });
 }
 
 bindEvents();
 initPaneResizers();
+applySplitLayout();
 Promise.all([loadPlugins(), loadAgents(), loadProtocols(), loadArticles(), loadC7s()]);

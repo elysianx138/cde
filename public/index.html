@@ -29,13 +29,16 @@
         <button class="rail-btn" data-view="plugins" type="button" title="插件 (5)" aria-label="插件">
           <svg viewBox="0 0 24 24"><path d="M12 2v5M7 7h10v3a5 5 0 0 1-10 0Z"/><path d="M12 15v7"/></svg>
         </button>
+        <button class="rail-btn" data-view="agents" type="button" title="Agent 配置 (6)" aria-label="Agent 配置">
+          <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M2 13h2M20 13h2"/></svg>
+        </button>
       </nav>
 
       <div class="rail-bottom">
         <button class="rail-btn" id="cmdBtn" type="button" title="命令面板 (Ctrl+K)" aria-label="命令面板">
           <svg viewBox="0 0 24 24"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3Z"/></svg>
         </button>
-        <button class="rail-btn" data-view="profile" type="button" title="我的 (6)" aria-label="我的">
+        <button class="rail-btn" data-view="profile" type="button" title="我的 (7)" aria-label="我的">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
         </button>
       </div>
@@ -120,11 +123,14 @@
               <button class="tb-btn on" id="btnEditorMode" type="button" title="切换实时预览 / 源码 (Ctrl+E)">
                 <span id="editorModeLabel">实时</span>
               </button>
-              <button class="tb-btn" id="btnToggleAgent" type="button" title="本地 Agent 协作改稿 (Ctrl+J)">
-                <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M2 13h2M20 13h2"/></svg>
-                <span>Agent</span>
+              <button class="tb-icon" id="btnSwapAgent" type="button" title="互换编辑器与 AI 左右位置" aria-label="互换位置">
+                <svg viewBox="0 0 24 24"><path d="m7 16-4-4 4-4"/><path d="M3 12h18"/><path d="m17 8 4 4-4 4"/></svg>
               </button>
-              <button class="tb-btn" id="btnTogglePreview" type="button" title="手机预览 (Ctrl+P)">
+              <button class="tb-btn on" id="btnToggleAgent" type="button" title="展开 / 收起 AI 共创栏 (Ctrl+J)">
+                <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M2 13h2M20 13h2"/></svg>
+                <span>AI</span>
+              </button>
+              <button class="tb-btn" id="btnTogglePreview" type="button" title="多平台预览 (Ctrl+P)">
                 <svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
                 <span>预览</span>
               </button>
@@ -139,7 +145,7 @@
             </div>
           </header>
 
-          <div class="editor-split" id="editorSplit">
+          <div class="editor-split with-agent" id="editorSplit">
             <div class="md-scroll" id="mdScroll">
               <div class="lp-editor" id="liveEditor"></div>
               <div class="md-inner" id="sourceEditor" hidden>
@@ -148,10 +154,77 @@
                   class="md-input"
                   id="editor"
                   spellcheck="false"
-                  placeholder="在这里开始写作…  Ctrl+K 命令面板 · Ctrl+J AI 对话"
+                  placeholder="在这里开始写作…  Ctrl+K 命令面板 · Ctrl+J AI 共创"
                 ></textarea>
               </div>
             </div>
+
+            <!-- Docked Split-Canvas AI Co-Authoring Pane (equal footing with Editor, swappable left/right) -->
+            <aside class="ai-pane" id="aiDrawer" aria-label="AI 共创面板">
+              <div class="pane-resizer resizer-left" id="resizerAgent" role="separator" aria-orientation="vertical" title="拖动调整 AI 栏宽度（双击重置）"></div>
+              <div class="ai-head">
+                <div class="ai-head-left">
+                  <span class="ai-pane-title">AI 共创</span>
+                  <span class="ai-ctx-label" id="aiCtxSummary">已绑定当前稿件</span>
+                </div>
+                <div class="ai-head-actions">
+                  <button class="tb-icon" id="btnSwapAgentInner" type="button" title="互换编辑器与 AI 位置" aria-label="互换位置">
+                    <svg viewBox="0 0 24 24"><path d="m7 16-4-4 4-4"/><path d="M3 12h18"/><path d="m17 8 4 4-4 4"/></svg>
+                  </button>
+                  <button class="tb-icon" id="btnOpenAgentsView" type="button" title="打开 Agent 配置" aria-label="Agent 配置">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
+                  </button>
+                  <button class="tb-icon" id="btnCloseAi" type="button" title="收起 AI 栏 (Ctrl+J)" aria-label="收起">
+                    <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="ai-ctx-bar" id="aiCtxBar">
+                <div class="ai-quick-row">
+                  <button class="ai-chip" data-ai-prompt="请通读当前稿件，在不改变我原意和个人语气的前提下，润色表达、去掉套话和冗余句子，直接给出修改后的完整正文。" type="button">润色去水</button>
+                  <button class="ai-chip" data-ai-prompt="基于当前稿件的核心观点，起 5 个更有点击欲但不标题党的公众号标题，并简短说明每个标题的切入点。" type="button">起 5 个标题</button>
+                  <button class="ai-chip" data-ai-prompt="帮我挑出当前稿件中逻辑跳跃、论据偏弱或节奏拖沓的地方，按条目列出具体修改建议。" type="button">检查逻辑</button>
+                  <button class="ai-chip" data-ai-prompt="请为当前稿件提炼一段 80 字以内的开篇导语和一段有力的结尾收束。" type="button">写开头结尾</button>
+                </div>
+              </div>
+              <div class="ai-messages" id="aiMessages"></div>
+              <form class="ai-composer-wrap" id="aiForm">
+                <div class="ai-composer">
+                  <textarea id="aiInput" rows="2" placeholder="有问题尽管问，或下达改稿要求…"></textarea>
+                  <div class="ai-composer-foot">
+                    <div class="agent-picker-anchor" id="agentPickerAnchor">
+                      <button class="agent-picker-trigger" id="btnAgentPicker" type="button" aria-haspopup="dialog" aria-expanded="false">
+                        <span class="ai-agent-dot" id="aiAgentDot"></span>
+                        <span class="apt-name" id="agentPickerLabel">检测中…</span>
+                        <span class="apt-effort" id="agentEffortBadge">共创</span>
+                        <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                      </button>
+                      <!-- Orca-style Agent & Effort Popover -->
+                      <div class="agent-popover" id="agentPopover" role="dialog" aria-label="选择智能体与介入强度" hidden>
+                        <div class="ap-search-row">
+                          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                          <input id="agentPickerSearch" type="search" placeholder="搜索所有智能体…" autocomplete="off" />
+                          <button class="tb-icon" id="btnRefreshAgents" type="button" title="重新检测本机智能体" aria-label="重新检测">
+                            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                          </button>
+                        </div>
+                        <div class="ap-body">
+                          <div class="ap-rail" id="agentProviderRail" role="tablist" aria-label="智能体分类"></div>
+                          <div class="ap-list" id="agentPickerList"></div>
+                        </div>
+                        <div class="ap-effort">
+                          <span class="ap-effort-lbl" id="effortLabel">共创</span>
+                          <input class="ap-slider" id="effortSlider" type="range" min="0" max="2" step="1" value="1" aria-label="AI 介入强度" />
+                        </div>
+                      </div>
+                    </div>
+                    <button class="ai-send-btn" id="btnAiSend" type="submit" title="发送 (Enter)" aria-label="发送">
+                      <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </aside>
 
             <aside class="preview-pane" id="previewPane" hidden>
               <div class="pane-resizer resizer-left" id="resizerPreview" role="separator" aria-orientation="vertical" title="拖动调整预览宽度（双击重置）"></div>
@@ -216,6 +289,16 @@
         <div class="ledger" id="pluginsList"></div>
       </section>
 
+      <!-- AGENTS CONFIG VIEW (Orca-style zero-config local CLI management) -->
+      <section class="view plugins-view" id="view-agents">
+        <header class="page-head">
+          <h1>Agent 配置</h1>
+          <button class="tb-btn" id="btnRefreshAgentsPage" type="button">重新检测本机 CLI</button>
+        </header>
+        <p class="agents-sub">CDE 采用零配置模式，直接复用本机已登录的 CLI 智能体，无需填写 API Key。在写作界面底部可随时切换智能体与介入强度。</p>
+        <div class="ledger" id="agentsConfigList"></div>
+      </section>
+
       <!-- PROFILE VIEW (Personal creation heatmap, zero slogans) -->
       <section class="view profile-view" id="view-profile">
         <header class="page-head">
@@ -266,38 +349,6 @@
       </div>
     </footer>
   </div>
-
-    <!-- Collapsible Local CLI Agent Drawer (Orca-style zero-config, Ctrl+J) -->
-  <aside class="ai-drawer" id="aiDrawer" aria-hidden="true">
-    <div class="ai-head">
-      <div class="ai-head-left">
-        <span class="ai-agent-dot" id="aiAgentDot"></span>
-        <select class="ai-agent-select" id="agentSelect" aria-label="选择本机 CLI Agent"></select>
-      </div>
-      <div class="ai-head-actions">
-        <button class="tb-icon" id="btnRefreshAgents" type="button" title="重新检测本机 Agent" aria-label="重新检测">
-          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-        </button>
-        <button class="tb-icon" id="btnCloseAi" type="button" title="关闭 (Esc)" aria-label="关闭">
-          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-    </div>
-    <div class="ai-ctx-bar" id="aiCtxBar">
-      <span class="ai-ctx-label" id="aiCtxSummary">已绑定当前稿件</span>
-      <div class="ai-quick-row">
-        <button class="ai-chip" data-ai-prompt="请通读当前稿件，在不改变我原意和个人语气的前提下，润色表达、去掉套话和冗余句子，直接给出修改后的完整正文。" type="button">润色去水</button>
-        <button class="ai-chip" data-ai-prompt="基于当前稿件的核心观点，起 5 个更有点击欲但不标题党的公众号标题，并简短说明每个标题的切入点。" type="button">起 5 个标题</button>
-        <button class="ai-chip" data-ai-prompt="帮我挑出当前稿件中逻辑跳跃、论据偏弱或节奏拖沓的地方，按条目列出具体修改建议。" type="button">检查逻辑</button>
-        <button class="ai-chip" data-ai-prompt="请为当前稿件提炼一段 80 字以内的开篇导语和一段有力的结尾收束。" type="button">写开头结尾</button>
-      </div>
-    </div>
-    <div class="ai-messages" id="aiMessages"></div>
-    <form class="ai-form" id="aiForm">
-      <textarea id="aiInput" rows="2" placeholder="输入改稿要求（Enter 发送，Shift+Enter 换行）…"></textarea>
-      <button class="tb-btn primary" id="btnAiSend" type="submit">发送</button>
-    </form>
-  </aside>
 
   <!-- Zed Command Palette (Ctrl+K) -->
   <div class="palette-mask" id="paletteMask" hidden>
