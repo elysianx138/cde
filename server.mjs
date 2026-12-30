@@ -10,6 +10,13 @@ import {
   parseFrontmatter,
   serializeFrontmatter,
 } from './public/frontmatter.js';
+import {
+  buildCreatorPrompt,
+  discoverLocalAgents,
+  killProcessTree,
+  spawnLocalAgent,
+  stripAnsi,
+} from './agent-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1021,6 +1028,119 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/styles') {
       return sendJson(res, 200, { profiles: listStyleProfiles() });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/agents') {
+      const discovery = discoverLocalAgents();
+      return sendJson(res, 200, discovery);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/agent/chat') {
+      let payload;
+      try {
+        payload = JSON.parse((await readBody(req)) || '{}');
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid JSON payload' });
+      }
+      const prompt = String(payload.prompt || '').trim();
+      if (!prompt) {
+        return sendJson(res, 400, { error: '请输入指令' });
+      }
+      const discovery = discoverLocalAgents();
+      const agentId = String(payload.agentId || discovery.defaultAgentId || '').trim();
+      if (!agentId) {
+        return sendJson(res, 503, { error: '未检测到本机 CLI Agent（支持 Claude Code / Codex / Gemini / OpenCode）' });
+      }
+
+      let stylePreview = '';
+      if (payload.includeStyle !== false) {
+        const profiles = listStyleProfiles();
+        if (profiles.length) stylePreview = profiles[0].preview || '';
+      }
+
+      const fullPrompt = buildCreatorPrompt({
+        prompt,
+        articleTitle: payload.title || '',
+        articleContent: payload.content || '',
+        stylePreview,
+      });
+
+      let spawned;
+      try {
+        spawned = spawnLocalAgent({
+          agentId,
+          prompt: fullPrompt,
+          cwd: fs.existsSync(ARTICLES_DIR) ? ARTICLES_DIR : WORKSPACE_ROOT,
+        });
+      } catch (err) {
+        return sendJson(res, 503, { error: err instanceof Error ? err.message : 'Agent 启动失败' });
+      }
+
+      const { child, agent } = spawned;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+
+      let closed = false;
+      let stderrBuf = '';
+      const sendEvent = (eventName, data) => {
+        if (closed || res.writableEnded) return;
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        clearTimeout(timeoutTimer);
+        if (!res.writableEnded) res.end();
+      };
+
+      const killChild = () => killProcessTree(child);
+
+      const timeoutTimer = setTimeout(() => {
+        sendEvent('error', { message: `${agent.name} 响应超时（120s）` });
+        killChild();
+        finish();
+      }, 120_000);
+
+      res.on('close', () => {
+        if (!res.writableEnded && !closed) {
+          killChild();
+          finish();
+        }
+      });
+
+      sendEvent('start', { agentId: agent.id, name: agent.name });
+
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk) => {
+        const text = stripAnsi(chunk);
+        if (text) sendEvent('chunk', { text });
+      });
+
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (chunk) => {
+        stderrBuf = (stderrBuf + stripAnsi(chunk)).slice(-2000);
+      });
+
+      child.on('error', (err) => {
+        sendEvent('error', { message: err?.message || 'Agent 执行异常' });
+        finish();
+      });
+
+      child.on('close', (code) => {
+        if (code && code !== 0 && !closed) {
+          const detail = stderrBuf.trim().split(/\r?\n/).slice(-3).join(' ');
+          sendEvent('error', { message: detail || `${agent.name} 退出码 ${code}` });
+        } else {
+          sendEvent('done', { code: code ?? 0 });
+        }
+        finish();
+      });
+      return;
     }
 
     if (req.method === 'GET' && pathname === '/api/c7s/summary') {

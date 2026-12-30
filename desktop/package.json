@@ -41,6 +41,10 @@
         "to": "kernel/server.mjs"
       },
       {
+        "from": "../agent-runner.mjs",
+        "to": "kernel/agent-runner.mjs"
+      },
+      {
         "from": "../public",
         "to": "kernel/public"
       },
