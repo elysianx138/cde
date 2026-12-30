@@ -58,7 +58,6 @@ const state = {
   plugins: [],
   agents: [],
   selectedAgentId: localStorage.getItem('cde.agentId') || '',
-  agentEffort: localStorage.getItem('cde.agentEffort') || 'balanced',
   agentOpen: localStorage.getItem('cde.agentOpen') !== 'false',
   agentSide: localStorage.getItem('cde.agentSide') === 'left' ? 'left' : 'right',
   agentProviderFilter: 'all',
@@ -333,18 +332,9 @@ const PLUGIN_SHORT_NAMES = {
   'style-local': 'Style',
 };
 
-const EFFORT_LEVELS = [
-  { id: 'light', label: '轻修' },
-  { id: 'balanced', label: '共创' },
-  { id: 'deep', label: '深改' },
-];
 const SEND_SVG = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 const STOP_SVG = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>';
 const CHECK_SVG = '<svg class="ap-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>';
-
-function getEffortInfo(id) {
-  return EFFORT_LEVELS.find((e) => e.id === id) || EFFORT_LEVELS[1];
-}
 
 function getActiveAgent() {
   return state.agents.find((a) => a.id === state.selectedAgentId && a.available)
@@ -406,10 +396,6 @@ function renderAgentPopover() {
       renderAgentUi();
     });
   });
-
-  const efIdx = Math.max(0, EFFORT_LEVELS.findIndex((e) => e.id === state.agentEffort));
-  if ($('effortSlider')) $('effortSlider').value = String(efIdx);
-  if ($('effortLabel')) $('effortLabel').textContent = EFFORT_LEVELS[efIdx].label;
 }
 
 function renderAgentsConfigView() {
@@ -468,13 +454,9 @@ function renderAgentUi() {
   if (active && state.selectedAgentId !== active.id) {
     state.selectedAgentId = active.id;
   }
-  const ef = getEffortInfo(state.agentEffort);
 
   if ($('agentPickerLabel')) {
     $('agentPickerLabel').textContent = active ? active.name : '未检测到智能体';
-  }
-  if ($('agentEffortBadge')) {
-    $('agentEffortBadge').textContent = ef.label;
   }
   if (dot) {
     dot.classList.toggle('ok', Boolean(active));
@@ -488,7 +470,7 @@ function renderAgentUi() {
       box.innerHTML = `
         <div class="ai-msg">
           <div class="ai-msg-head">${esc(active.name)} · 本机零配置就绪</div>
-          <div class="ai-msg-body">已与当前稿件并排共创，无需填写 API Key。下方可随时切换本机智能体与「轻修 / 共创 / 深改」强度。</div>
+          <div class="ai-msg-body">已与当前稿件并排共创，无需填写 API Key。下方可随时切换本机智能体。</div>
         </div>`;
     } else {
       const hints = state.agents.map((a) => `<code>${esc(a.installHint)}</code>`).join('');
@@ -564,7 +546,6 @@ async function runAgentChat(promptText) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         agentId: active.id,
-        effort: state.agentEffort || 'balanced',
         prompt,
         title: $('titleInput').value || state.activeTitle || '',
         content: $('editor').value || '',
@@ -2715,14 +2696,6 @@ function bindEvents() {
     }
   });
   $('agentPickerSearch')?.addEventListener('input', renderAgentPopover);
-  $('effortSlider')?.addEventListener('input', (e) => {
-    const idx = Number(e.target.value);
-    const chosen = EFFORT_LEVELS[idx] || EFFORT_LEVELS[1];
-    state.agentEffort = chosen.id;
-    try { localStorage.setItem('cde.agentEffort', chosen.id); } catch { /* ignore */ }
-    if ($('effortLabel')) $('effortLabel').textContent = chosen.label;
-    if ($('agentEffortBadge')) $('agentEffortBadge').textContent = chosen.label;
-  });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#agentPickerAnchor')) closeAgentPopover();
   });

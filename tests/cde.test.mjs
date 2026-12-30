@@ -1390,9 +1390,8 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
       articleTitle: '测试标题',
       articleContent: '正文内容',
       stylePreview: '克制清晰',
-      effort: 'light',
     });
-    assert.ok(fullPrompt.includes('轻修') && fullPrompt.includes('测试标题') && fullPrompt.includes('正文内容') && fullPrompt.includes('克制清晰') && fullPrompt.includes('润色第一段'));
+    assert.ok(fullPrompt.includes('测试标题') && fullPrompt.includes('正文内容') && fullPrompt.includes('克制清晰') && fullPrompt.includes('润色第一段'));
 
     const authErr = classifyAgentError(AGENT_CATALOG.find((a) => a.id === 'gemini'), 'status: 401 Unauthorized', 1);
     assert.equal(authErr.authRequired, true);

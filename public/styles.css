@@ -1801,13 +1801,6 @@ body.resizing * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.apt-effort {
-  font-size: 10.5px;
-  color: var(--t3);
-  font-weight: 400;
-  padding-left: 4px;
-  border-left: 1px solid var(--line);
-}
 
 .agent-popover {
   position: absolute;
@@ -1905,27 +1898,6 @@ body.resizing * {
 .ap-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ap-item-tag { font-size: 10.5px; color: var(--t4); font-weight: 400; }
 .ap-check { width: 13px; height: 13px; color: var(--accent); flex-shrink: 0; }
-
-.ap-effort {
-  height: 36px;
-  padding: 0 12px;
-  border-top: 1px solid var(--line-soft);
-  background: var(--surface-alt);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.ap-effort-lbl {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--t2);
-  min-width: 30px;
-}
-.ap-slider {
-  flex: 1;
-  accent-color: var(--t1);
-  cursor: pointer;
-}
 
 .ai-send-btn {
   width: 28px;

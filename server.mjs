@@ -1081,7 +1081,6 @@ const server = http.createServer(async (req, res) => {
         articleTitle: payload.title || '',
         articleContent: payload.content || '',
         stylePreview,
-        effort: payload.effort || 'balanced',
       });
 
       let spawned;

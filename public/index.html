@@ -196,11 +196,10 @@
                       <button class="agent-picker-trigger" id="btnAgentPicker" type="button" aria-haspopup="dialog" aria-expanded="false">
                         <span class="ai-agent-dot" id="aiAgentDot"></span>
                         <span class="apt-name" id="agentPickerLabel">检测中…</span>
-                        <span class="apt-effort" id="agentEffortBadge">共创</span>
                         <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                       </button>
-                      <!-- Orca-style Agent & Effort Popover -->
-                      <div class="agent-popover" id="agentPopover" role="dialog" aria-label="选择智能体与介入强度" hidden>
+                      <!-- Orca-style Agent Picker Popover -->
+                      <div class="agent-popover" id="agentPopover" role="dialog" aria-label="选择智能体" hidden>
                         <div class="ap-search-row">
                           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                           <input id="agentPickerSearch" type="search" placeholder="搜索所有智能体…" autocomplete="off" />
@@ -211,10 +210,6 @@
                         <div class="ap-body">
                           <div class="ap-rail" id="agentProviderRail" role="tablist" aria-label="智能体分类"></div>
                           <div class="ap-list" id="agentPickerList"></div>
-                        </div>
-                        <div class="ap-effort">
-                          <span class="ap-effort-lbl" id="effortLabel">共创</span>
-                          <input class="ap-slider" id="effortSlider" type="range" min="0" max="2" step="1" value="1" aria-label="AI 介入强度" />
                         </div>
                       </div>
                     </div>

@@ -181,29 +181,20 @@ export function discoverLocalAgents({ env = process.env, platform = process.plat
   };
 }
 
-const EFFORT_GUIDES = Object.freeze({
-  light: '【介入强度：轻修】仅微调病句、错别字与节奏，尽量保留创作者原句、用词和语气，不做大段重写。',
-  balanced: '【介入强度：共创】在保持创作者原有语气与核心观点的前提下，优化表达清晰度、删去套话与冗余。',
-  deep: '【介入强度：深改】可以大胆重构段落顺序、强化开篇钩子与论点锐度，但严禁编造事实。',
-});
-
 export function buildCreatorPrompt({
   prompt,
   articleTitle = '',
   articleContent = '',
   stylePreview = '',
-  effort = 'balanced',
 }) {
   const userAsk = String(prompt || '').trim();
   const title = String(articleTitle || '').trim();
   const body = String(articleContent || '').slice(0, 24000);
   const style = String(stylePreview || '').trim().slice(0, 2000);
-  const effortGuide = EFFORT_GUIDES[effort] || EFFORT_GUIDES.balanced;
 
   const sections = [
     '你是 CDE（创作者开发环境）里的写作协作编辑。请基于以下当前稿件上下文直接回应创作者的要求。',
-    '要求：不编造事实，直接给出可复制或可替换进正文的中文内容，不要寒暄废话。',
-    effortGuide,
+    '要求：保持创作者原有语气，不编造事实，直接给出可复制或可替换进正文的中文内容，不要寒暄废话。',
   ];
 
   if (style) {
