@@ -6,7 +6,7 @@
 
 ## 1. SBAR Snapshot
 
-- **Situation**: `v0.3.0` is tagged and releasing on `main` (Windows NSIS/Portable + macOS DMG via `.github/workflows/release.yml`). All 16 test suites pass (`npm test`).
+- **Situation**: `v0.3.1` is releasing on `main` (fixing Electron 35 302 redirect cancellation in `desktop/updater.mjs` + adding Orca-style bottom-right `#updateFloat` card; Windows NSIS/Portable + macOS DMG via `.github/workflows/release.yml`). All 17 test suites pass (`npm test`).
 - **Background**: CDE is a zero-dependency Node.js ESM microkernel (`server.mjs`, `127.0.0.1:8820`) wrapped in a thin Electron 35 shell (`desktop/`). Core pillars shipped in `v0.3.0`: Obsidian-style Vault + YAML Frontmatter, CodeMirror 6 Live Preview, 10-platform Protocol Compiler + Acid Test, 9-platform zero-image-host Desktop Publisher, shared-session `WebContentsView` Embedded Browser, and Orca-style zero-config local CLI Agent split canvas (`agy`, `claude`, `codex`, `gemini`, `opencode`).
 - **Assessment**:
   - Local CLI agents currently spawn per turn (reliable & zero-dep, but cold-starts take 10–30s when user CLIs reconnect MCP servers).
