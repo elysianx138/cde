@@ -7,6 +7,7 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const AGENT_CATALOG = Object.freeze([
@@ -19,12 +20,7 @@ export const AGENT_CATALOG = Object.freeze([
     listModelsArgs: ['models'],
     loginHint: 'agy',
     installHint: '安装 Antigravity CLI (agy)',
-    fallbackModels: [
-      { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
-      { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
-      { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
-      { id: 'gemini-4-hydrogen-medium', label: 'Gemini Hydrogen (Medium)' },
-    ],
+    fallbackModels: [],
   },
   {
     id: 'claude',
@@ -35,9 +31,9 @@ export const AGENT_CATALOG = Object.freeze([
     loginHint: 'claude',
     installHint: 'npm i -g @anthropic-ai/claude-code',
     fallbackModels: [
-      { id: 'sonnet', label: 'Claude Sonnet' },
-      { id: 'opus', label: 'Claude Opus' },
-      { id: 'haiku', label: 'Claude Haiku' },
+      { id: 'sonnet', label: 'Claude Sonnet (alias)' },
+      { id: 'opus', label: 'Claude Opus (alias)' },
+      { id: 'haiku', label: 'Claude Haiku (alias)' },
     ],
   },
   {
@@ -48,11 +44,7 @@ export const AGENT_CATALOG = Object.freeze([
     modelFlag: '-m',
     loginHint: 'codex login',
     installHint: 'npm i -g @openai/codex',
-    fallbackModels: [
-      { id: 'gpt-5.4', label: 'GPT-5.4' },
-      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
-      { id: 'o3', label: 'o3' },
-    ],
+    fallbackModels: [],
   },
   {
     id: 'gemini',
@@ -62,10 +54,7 @@ export const AGENT_CATALOG = Object.freeze([
     modelFlag: '-m',
     loginHint: 'gemini',
     installHint: 'npm i -g @google/gemini-cli',
-    fallbackModels: [
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-    ],
+    fallbackModels: [],
   },
   {
     id: 'opencode',
@@ -79,6 +68,58 @@ export const AGENT_CATALOG = Object.freeze([
     fallbackModels: [],
   },
 ]);
+
+export function readLocalConfiguredModels(agentId, { homeDir = os.homedir() } = {}) {
+  if (!homeDir) return [];
+  const seen = new Set();
+  const out = [];
+  const push = (rawId, rawLabel) => {
+    const id = sanitizeModelId(rawId);
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    out.push({ id, label: String(rawLabel || '').trim() || id });
+  };
+
+  if (agentId === 'codex') {
+    const cacheFile = path.join(homeDir, '.codex', 'models_cache.json');
+    try {
+      const data = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const list = Array.isArray(data?.models) ? data.models : [];
+      for (const m of list) {
+        if (m?.visibility === 'hide') continue;
+        push(m?.slug || m?.id, m?.display_name || m?.name || m?.slug);
+      }
+    } catch { /* no cache file */ }
+
+    const cfgFile = path.join(homeDir, '.codex', 'config.toml');
+    try {
+      const toml = fs.readFileSync(cfgFile, 'utf8');
+      const m = toml.match(/^\s*model\s*=\s*"([^"]+)"/m);
+      if (m) push(m[1], m[1]);
+    } catch { /* no config.toml */ }
+    return out;
+  }
+
+  if (agentId === 'claude') {
+    const cfgFile = path.join(homeDir, '.claude', 'settings.json');
+    try {
+      const j = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      if (typeof j?.model === 'string') push(j.model, j.model);
+    } catch { /* ignore */ }
+    return out;
+  }
+
+  if (agentId === 'gemini') {
+    const cfgFile = path.join(homeDir, '.gemini', 'settings.json');
+    try {
+      const j = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      if (typeof j?.model === 'string') push(j.model, j.model);
+    } catch { /* ignore */ }
+    return out;
+  }
+
+  return [];
+}
 
 export function sanitizeModelId(raw) {
   const s = String(raw || '').trim();
@@ -283,11 +324,18 @@ export function getCachedAgentModels(agentId) {
   return entry ? entry.models : null;
 }
 
-export function discoverLocalAgents({ env = process.env, platform = process.platform } = {}) {
+export function discoverLocalAgents({ env = process.env, platform = process.platform, homeDir = os.homedir() } = {}) {
   const agents = AGENT_CATALOG.map((item) => {
     const resolvedPath = findExecutable(item.cmd, { env, platform });
     const cached = getCachedAgentModels(item.id);
-    const models = cached && cached.length ? cached : (item.fallbackModels || []);
+    const localModels = resolvedPath ? readLocalConfiguredModels(item.id, { homeDir }) : [];
+    let models = cached && cached.length ? cached : localModels;
+    if (!models.length) {
+      models = item.fallbackModels || [];
+    } else if (item.id === 'claude' && item.fallbackModels?.length) {
+      const seen = new Set(models.map((m) => m.id));
+      models = [...models, ...item.fallbackModels.filter((m) => !seen.has(m.id))];
+    }
     return {
       id: item.id,
       name: item.name,
@@ -296,7 +344,7 @@ export function discoverLocalAgents({ env = process.env, platform = process.plat
       path: resolvedPath || '',
       installHint: item.installHint,
       supportsLiveModels: Boolean(item.listModelsArgs),
-      modelsLive: Boolean(cached && cached.length),
+      modelsLive: Boolean((cached && cached.length) || localModels.length),
       models,
     };
   });

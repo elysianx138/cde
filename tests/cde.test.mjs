@@ -64,6 +64,7 @@ import {
   listAgentModels,
   parseAgentModelsOutput,
   quoteWinCmdArg,
+  readLocalConfiguredModels,
   sanitizeModelId,
   spawnLocalAgent,
   stripAnsi,
@@ -1436,6 +1437,26 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
       { id: 'opencode/big-pickle', label: 'big-pickle' },
       { id: 'opencode/deepseek-v4.1-flash-free', label: 'deepseek-v4.1-flash-free' },
     ]);
+
+    // Real local Codex models_cache.json discovery (filters out visibility === 'hide')
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cde-home-'));
+    try {
+      fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeHome, '.codex', 'models_cache.json'),
+        JSON.stringify({
+          models: [
+            { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list' },
+            { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide' },
+          ],
+        }),
+        'utf8',
+      );
+      const codexModels = readLocalConfiguredModels('codex', { homeDir: fakeHome });
+      assert.deepEqual(codexModels, [{ id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' }]);
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
   }
