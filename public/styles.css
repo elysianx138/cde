@@ -146,10 +146,50 @@ kbd {
 }
 .view.active { display: block; }
 
+/* Minimal macOS/Obsidian-style Scrollbars (zero chunky Windows arrows) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+*:hover {
+  scrollbar-color: rgba(0, 0, 0, 0.16) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 99px;
+}
+*:hover::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+body.resizing,
+body.resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 /* WRITE VIEW (Default real workspace) */
 .view.write-view.active {
   display: grid;
-  grid-template-columns: 276px minmax(0, 1fr);
+  grid-template-columns: var(--list-w, 268px) minmax(0, 1fr);
   overflow: hidden;
 }
 .view.write-view.collapsed.active {
@@ -158,12 +198,43 @@ kbd {
 
 /* Pane 2: Sheet List (hairlines, zero card soup) */
 .list-pane {
+  position: relative;
   background: var(--surface-alt);
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-width: 0;
+  min-height: 0;
+  overflow: visible;
+}
+.view.write-view.collapsed .list-pane {
   overflow: hidden;
+}
+
+.pane-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 25;
+}
+.pane-resizer.resizer-right { right: -4px; }
+.pane-resizer.resizer-left { left: -4px; }
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.pane-resizer:hover::after,
+.pane-resizer.active::after {
+  background: var(--accent);
 }
 
 .list-top {
@@ -675,7 +746,7 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
 }
 .editor-split.with-preview {
-  grid-template-columns: minmax(0, 1fr) 416px;
+  grid-template-columns: minmax(0, 1fr) var(--preview-w, 416px);
 }
 
 /* Synchronized Syntax-Highlighted Markdown Editor (Bear/Zed craft, zero deps) */
@@ -957,6 +1028,7 @@ kbd {
 
 /* Right Phone Preview (crisp hairline, zero card soup) */
 .preview-pane {
+  position: relative;
   border-left: 1px solid var(--line);
   background: var(--chrome);
   display: flex;

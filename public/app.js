@@ -2480,5 +2480,70 @@ function bindEvents() {
   });
 }
 
+function initPaneResizers() {
+  const root = document.documentElement;
+  const savedListW = Number(localStorage.getItem('cde.listWidth'));
+  const savedPrevW = Number(localStorage.getItem('cde.previewWidth'));
+  if (Number.isFinite(savedListW) && savedListW >= 180 && savedListW <= 480) {
+    root.style.setProperty('--list-w', `${savedListW}px`);
+  }
+  if (Number.isFinite(savedPrevW) && savedPrevW >= 300 && savedPrevW <= 680) {
+    root.style.setProperty('--preview-w', `${savedPrevW}px`);
+  }
+
+  const bindResizer = (el, { cssVar, storageKey, defaultW, minW, maxW, side }) => {
+    if (!el) return;
+    el.addEventListener('dblclick', () => {
+      root.style.setProperty(cssVar, `${defaultW}px`);
+      try { localStorage.removeItem(storageKey); } catch { /* ignore */ }
+    });
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const paneEl = el.parentElement;
+      const startW = paneEl ? paneEl.getBoundingClientRect().width : defaultW;
+      el.classList.add('active');
+      document.body.classList.add('resizing');
+
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        const rawW = side === 'left' ? startW + dx : startW - dx;
+        const maxAllowed = Math.min(maxW, Math.max(minW, window.innerWidth - 420));
+        const nextW = Math.round(Math.max(minW, Math.min(maxAllowed, rawW)));
+        root.style.setProperty(cssVar, `${nextW}px`);
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        el.classList.remove('active');
+        document.body.classList.remove('resizing');
+        const finalW = Math.round(paneEl ? paneEl.getBoundingClientRect().width : defaultW);
+        try { localStorage.setItem(storageKey, String(finalW)); } catch { /* ignore */ }
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  };
+
+  bindResizer($('resizerList'), {
+    cssVar: '--list-w',
+    storageKey: 'cde.listWidth',
+    defaultW: 268,
+    minW: 180,
+    maxW: 480,
+    side: 'left',
+  });
+  bindResizer($('resizerPreview'), {
+    cssVar: '--preview-w',
+    storageKey: 'cde.previewWidth',
+    defaultW: 416,
+    minW: 300,
+    maxW: 680,
+    side: 'right',
+  });
+}
+
 bindEvents();
+initPaneResizers();
 Promise.all([loadPlugins(), loadProtocols(), loadArticles(), loadC7s()]);
