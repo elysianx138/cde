@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,6 +67,85 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
+}
+
+function encodeAssetSegment(seg) {
+  return encodeURIComponent(String(seg || '')).replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
+function readRawBody(req, maxBytes = 10 * 1024 * 1024) {
+  const declaredLen = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    const err = new Error('Payload too large');
+    err.statusCode = 413;
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        settled = true;
+        req.pause();
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+}
+
+function detectRasterImageExt(buf, contentType = '') {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) {
+    return (!ct || ct === 'image/png' || ct === 'application/octet-stream') ? '.png' : null;
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return (!ct || ct === 'image/jpeg' || ct === 'image/jpg' || ct === 'application/octet-stream') ? '.jpg' : null;
+  }
+  // GIF: GIF87a / GIF89a
+  const gifSig = buf.subarray(0, 6).toString('ascii');
+  if (gifSig === 'GIF87a' || gifSig === 'GIF89a') {
+    return (!ct || ct === 'image/gif' || ct === 'application/octet-stream') ? '.gif' : null;
+  }
+  // WEBP: RIFF....WEBP
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return (!ct || ct === 'image/webp' || ct === 'application/octet-stream') ? '.webp' : null;
+  }
+  return null;
+}
+
+function sanitizeUploadBaseName(rawName) {
+  let decoded = String(rawName || '').trim();
+  try { decoded = decodeURIComponent(decoded); } catch { /* keep raw */ }
+  const base = path.basename(decoded, path.extname(decoded));
+  const cleaned = base
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 36);
+  return cleaned || 'img';
 }
 
 function safeJoin(base, target) {
@@ -457,6 +537,44 @@ const server = http.createServer(async (req, res) => {
       const slug = parts[0];
       if (!slug || slug === '.' || slug.includes('..') || slug.includes('/') || slug.includes('\\')) {
         return sendJson(res, 400, { error: 'Invalid slug' });
+      }
+      // Upload local raster image into article folder: POST /api/articles/:slug/asset
+      if (req.method === 'POST' && parts[1] === 'asset' && parts.length === 2) {
+        const dir = safeJoin(ARTICLES_DIR, slug);
+        if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+          return sendJson(res, 404, { error: 'Article not found' });
+        }
+        let buf;
+        try {
+          buf = await readRawBody(req, 10 * 1024 * 1024);
+        } catch (err) {
+          return sendJson(res, err?.statusCode === 413 ? 413 : 400, { error: err?.message || 'Upload failed' });
+        }
+        if (!buf.length) {
+          return sendJson(res, 400, { error: 'Empty image payload' });
+        }
+        const ext = detectRasterImageExt(buf, req.headers['content-type']);
+        if (!ext) {
+          return sendJson(res, 415, { error: '仅支持 PNG / JPEG / WebP / GIF 图片文件' });
+        }
+        const baseName = sanitizeUploadBaseName(req.headers['x-filename']);
+        const stamp = Date.now().toString(36);
+        let finalName = `${baseName}-${stamp}-${crypto.randomBytes(3).toString('hex')}${ext}`;
+        let targetPath = safeJoin(dir, finalName);
+        let counter = 1;
+        while (targetPath && fs.existsSync(targetPath) && counter < 20) {
+          finalName = `${baseName}-${stamp}-${crypto.randomBytes(4).toString('hex')}-${counter++}${ext}`;
+          targetPath = safeJoin(dir, finalName);
+        }
+        if (!targetPath || fs.existsSync(targetPath)) {
+          return sendJson(res, 409, { error: 'Failed to allocate unique filename' });
+        }
+        fs.writeFileSync(targetPath, buf);
+        return sendJson(res, 201, {
+          file: finalName,
+          url: `/api/articles/${encodeAssetSegment(slug)}/asset/${encodeAssetSegment(finalName)}`,
+          size: buf.length,
+        });
       }
       // Serve safe local article images: GET /api/articles/:slug/asset/:file
       if (req.method === 'GET' && parts[1] === 'asset' && parts.length >= 3) {

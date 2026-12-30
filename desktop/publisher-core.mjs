@@ -7,6 +7,225 @@ import path from 'node:path';
 
 export const DESKTOP_PARTITION = 'persist:cde-platforms';
 export const VALID_PASTE_MODES = new Set(['html', 'markdown']);
+export const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+function isSafePathSegment(seg) {
+  if (!seg || seg === '.' || seg === '..') return false;
+  if (seg.includes('/') || seg.includes('\\') || seg.includes('\0')) return false;
+  return true;
+}
+
+function safeResolveUnder(rootDir, ...segments) {
+  if (!rootDir) return null;
+  const root = path.resolve(rootDir);
+  const target = path.resolve(root, ...segments);
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  if (target !== root && !target.startsWith(prefix)) return null;
+  return target;
+}
+
+function unescapeHtmlAttr(raw) {
+  return String(raw || '')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>');
+}
+
+/**
+ * Safely resolve a CDE local asset URL (`/api/articles/:slug/asset/:file` or
+ * `/api/fixture/asset/:file`) to an absolute raster image path inside
+ * `articlesDir` or `fixturesDir`. Blocks path traversal and non-raster files.
+ */
+export function resolveLocalAssetFilePath(localUrl, { articlesDir = '', fixturesDir = '' } = {}) {
+  let raw = String(localUrl || '').trim();
+  if (!raw) return null;
+  raw = raw.split(/[?#]/)[0];
+
+  const artMatch = raw.match(/^\/api\/articles\/([^/]+)\/asset\/([^/]+)$/);
+  if (artMatch) {
+    let slug;
+    let file;
+    try {
+      slug = decodeURIComponent(artMatch[1]);
+      file = decodeURIComponent(artMatch[2]);
+    } catch {
+      return null;
+    }
+    if (!isSafePathSegment(slug) || !isSafePathSegment(file)) return null;
+    if (!ALLOWED_IMAGE_EXTS.has(path.extname(file).toLowerCase())) return null;
+    return safeResolveUnder(articlesDir, slug, file);
+  }
+
+  const fixMatch = raw.match(/^\/api\/fixture\/asset\/([^/]+)$/);
+  if (fixMatch) {
+    let file;
+    try {
+      file = decodeURIComponent(fixMatch[1]);
+    } catch {
+      return null;
+    }
+    if (!isSafePathSegment(file)) return null;
+    if (!ALLOWED_IMAGE_EXTS.has(path.extname(file).toLowerCase())) return null;
+    return safeResolveUnder(fixturesDir, file);
+  }
+
+  return null;
+}
+
+const LOCAL_HTML_IMG_RE = new RegExp(
+  [
+    '<figure\\b[^>]*>\\s*<img\\b[^>]*\\bsrc="(\\/api\\/(?:articles\\/[^"\'\\s]+\\/asset\\/[^"\'\\s]+|fixture\\/asset\\/[^"\'\\s]+))"[^>]*>\\s*(?:<figcaption\\b[^>]*>([\\s\\S]*?)<\\/figcaption>)?\\s*<\\/figure>',
+    '<p\\b[^>]*>\\s*<img\\b[^>]*\\bsrc="(\\/api\\/(?:articles\\/[^"\'\\s]+\\/asset\\/[^"\'\\s]+|fixture\\/asset\\/[^"\'\\s]+))"[^>]*>\\s*<\\/p>',
+    '<img\\b[^>]*\\bsrc="(\\/api\\/(?:articles\\/[^"\'\\s]+\\/asset\\/[^"\'\\s]+|fixture\\/asset\\/[^"\'\\s]+))"[^>]*>',
+  ].join('|'),
+  'gi',
+);
+
+/**
+ * Split protocol-compiled HTML into alternating HTML & local-image segments
+ * so Desktop Publisher can paste prose and natively paste each local image
+ * (`clipboard.writeImage`) in order. Preserves outer `<section ...>` wrapper
+ * on each HTML chunk and leaves public `https://` images untouched.
+ */
+export function splitHtmlIntoSegments(html) {
+  const source = String(html || '');
+  if (!source.trim()) return [];
+
+  let openTag = '';
+  let closeTag = '';
+  let inner = source;
+  const trimmed = source.trim();
+  const secMatch = trimmed.match(/^(<section\b[^>]*>)([\s\S]*)(<\/section>)$/i);
+  if (secMatch) {
+    openTag = secMatch[1];
+    inner = secMatch[2];
+    closeTag = secMatch[3];
+  }
+
+  const wrap = (chunk) => (openTag ? `${openTag}${chunk}${closeTag}` : chunk);
+
+  // Normalize inline local <img> inside <p ...>...</p> into separate balanced <p> blocks
+  // so splitting never leaves unclosed <p> or orphan </p> tags.
+  inner = inner.replace(
+    /(<p\b[^>]*>)([\s\S]*?)(<\/p>)/gi,
+    (full, pOpen, pBody, pClose) => {
+      if (!/\/api\/(?:articles\/|fixture\/asset\/)/i.test(pBody)) return full;
+      const parts = pBody.split(/(<img\b[^>]*\bsrc="\/api\/(?:articles\/[^"'\s]+\/asset\/[^"'\s]+|fixture\/asset\/[^"'\s]+)"[^>]*>)/gi);
+      if (parts.length <= 1) return full;
+      return parts
+        .map((part) => {
+          const trimmedPart = part.trim();
+          if (!trimmedPart) return '';
+          return `${pOpen}${trimmedPart}${pClose}`;
+        })
+        .filter(Boolean)
+        .join('\n');
+    },
+  );
+
+  LOCAL_HTML_IMG_RE.lastIndex = 0;
+  const segments = [];
+  let cursor = 0;
+  let foundLocal = false;
+  let match;
+
+  while ((match = LOCAL_HTML_IMG_RE.exec(inner)) !== null) {
+    foundLocal = true;
+    const before = inner.slice(cursor, match.index).trim();
+    if (before) {
+      segments.push({ type: 'html', html: wrap(before) });
+    }
+    const rawUrl = match[1] || match[3] || match[4] || '';
+    const captionHtml = match[2] ? match[2].trim() : '';
+    const url = unescapeHtmlAttr(rawUrl);
+    segments.push({ type: 'image', url });
+    if (captionHtml) {
+      segments.push({
+        type: 'html',
+        html: wrap(`<p style="text-align:center;font-size:12px;color:#888888;margin:4px 0 16px;">${captionHtml}</p>`),
+      });
+    }
+    cursor = match.index + match[0].length;
+  }
+
+  if (!foundLocal) {
+    return [{ type: 'html', html: source }];
+  }
+
+  const after = inner.slice(cursor).trim();
+  if (after) {
+    segments.push({ type: 'html', html: wrap(after) });
+  }
+  return segments;
+}
+
+const LOCAL_MD_IMG_RE = /!\[([^\]]*)\]\((\/api\/(?:articles\/[^)\s]+\/asset\/[^)\s]+|fixture\/asset\/[^)\s]+))\)/g;
+
+/**
+ * Split protocol-compiled Markdown into alternating Markdown & local-image
+ * segments for Markdown platforms (Juejin, CSDN). Public `https://` images
+ * and fenced code blocks remain untouched inside Markdown segments.
+ */
+export function splitMarkdownIntoSegments(markdown) {
+  const source = String(markdown || '');
+  if (!source.trim()) return [];
+
+  const lines = source.split('\n');
+  const segments = [];
+  let buf = [];
+  let fence = null;
+  let foundLocal = false;
+
+  const flushBuf = () => {
+    const text = buf.join('\n').trim();
+    buf = [];
+    if (text) segments.push({ type: 'markdown', text });
+  };
+
+  for (const line of lines) {
+    const t = line.trim();
+    if (fence) {
+      buf.push(line);
+      if (new RegExp(`^${fence.char}{${fence.len},}\\s*$`).test(t)) fence = null;
+      continue;
+    }
+    const fm = t.match(/^(`{3,}|~{3,})([^\n]*)$/);
+    if (fm && !(fm[1][0] === '`' && fm[2].includes('`'))) {
+      fence = { char: fm[1][0], len: fm[1].length };
+      buf.push(line);
+      continue;
+    }
+
+    LOCAL_MD_IMG_RE.lastIndex = 0;
+    if (!LOCAL_MD_IMG_RE.test(line)) {
+      buf.push(line);
+      continue;
+    }
+
+    LOCAL_MD_IMG_RE.lastIndex = 0;
+    let cursor = 0;
+    let match;
+    while ((match = LOCAL_MD_IMG_RE.exec(line)) !== null) {
+      foundLocal = true;
+      const before = line.slice(cursor, match.index);
+      if (before.trim()) buf.push(before.trimEnd());
+      flushBuf();
+      segments.push({ type: 'image', url: match[2], alt: match[1] || '' });
+      cursor = match.index + match[0].length;
+    }
+    const after = line.slice(cursor);
+    if (after.trim()) buf.push(after.trimStart());
+  }
+
+  if (!foundLocal) {
+    return [{ type: 'markdown', text: source }];
+  }
+
+  flushBuf();
+  return segments;
+}
 
 export function isLoopbackHostname(hostname) {
   const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');

@@ -34,8 +34,11 @@ import {
   isLoginUrl,
   isSafePlatformNavUrl,
   loadDesktopProtocols,
+  resolveLocalAssetFilePath,
   resolveWechatTokenRedirect,
   sanitizeChromeUserAgent,
+  splitHtmlIntoSegments,
+  splitMarkdownIntoSegments,
   validateDesktopConfig,
 } from '../desktop/publisher-core.mjs';
 import {
@@ -312,6 +315,78 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.equal(fixSvg.headers['content-type'], 'image/svg+xml');
     assert.equal(fixSvg.headers['x-content-type-options'], 'nosniff');
     assert.equal(fixSvg.headers['content-security-policy'], "sandbox; default-src 'none'");
+
+    // Local image upload endpoint: POST /api/articles/:slug/asset
+    const postRaw = (urlPath, buf, headers = {}) => new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        path: urlPath,
+        method: 'POST',
+        headers: { 'Content-Length': buf.length, ...headers },
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('error', reject);
+      req.end(buf);
+    });
+
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const up1 = await postRaw('/api/articles/demo/asset', validPng, {
+      'Content-Type': 'image/png',
+      'X-Filename': encodeURIComponent('配图 01.png'),
+    });
+    assert.equal(up1.status, 201, `expected 201 for valid PNG upload, got ${up1.status}: ${up1.body}`);
+    const up1Json = JSON.parse(up1.body);
+    assert.match(up1Json.url, /^\/api\/articles\/demo\/asset\/.+\.png$/);
+    const fetchedUp1 = await rawGet(port, up1Json.url);
+    assert.equal(fetchedUp1.status, 200);
+    assert.equal(fetchedUp1.headers['content-type'], 'image/png');
+
+    // Duplicate upload produces unique filename
+    const up2 = await postRaw('/api/articles/demo/asset', validPng, {
+      'Content-Type': 'image/png',
+      'X-Filename': encodeURIComponent('配图 01.png'),
+    });
+    assert.equal(up2.status, 201);
+    assert.notEqual(JSON.parse(up2.body).file, up1Json.file, 'duplicate upload must generate unique filename');
+
+    // Disguised SVG or text file with image/png header must be rejected with 415
+    const fakePng = await postRaw('/api/articles/demo/asset', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), {
+      'Content-Type': 'image/png',
+      'X-Filename': 'evil.png',
+    });
+    assert.equal(fakePng.status, 415, 'magic-byte check must reject SVG disguised as PNG');
+
+    // Empty body rejected with 400
+    const emptyUp = await postRaw('/api/articles/demo/asset', Buffer.alloc(0), { 'Content-Type': 'image/png' });
+    assert.equal(emptyUp.status, 400);
+
+    // Non-existent article slug rejected with 404
+    const missingSlugUp = await postRaw('/api/articles/no-such-slug/asset', validPng, { 'Content-Type': 'image/png' });
+    assert.equal(missingSlugUp.status, 404);
+
+    // Slug with parentheses encodes ( and ) as %28 / %29 so Markdown image links never break
+    const parenSlugDir = path.join(tmpRoot, 'articles', 'ai-(2026)');
+    fs.mkdirSync(parenSlugDir, { recursive: true });
+    fs.writeFileSync(path.join(parenSlugDir, 'article.md'), '# AI (2026)\n', 'utf8');
+    const upParen = await postRaw('/api/articles/ai-(2026)/asset', validPng, {
+      'Content-Type': 'image/png',
+      'X-Filename': 'shot.png',
+    });
+    assert.equal(upParen.status, 201);
+    const upParenUrl = JSON.parse(upParen.body).url;
+    assert.ok(upParenUrl.includes('%28') && upParenUrl.includes('%29'), 'returned asset URL must percent-encode parentheses');
+    assert.equal((await rawGet(port, upParenUrl)).status, 200);
+
+    // Traversal slug rejected with 400
+    const travSlugUp = await postRaw('/api/articles/..%5Coutside/asset', validPng, { 'Content-Type': 'image/png' });
+    assert.equal(travSlugUp.status, 400);
 
     const fixMdForbidden = await rawGet(port, '/api/fixture/asset/kitchen-sink.md');
     assert.equal(fixMdForbidden.status, 403);
@@ -869,6 +944,93 @@ test('desktop/publisher-core.mjs validates all 9 domestic protocols and generate
   assert.doesNotThrow(() => new Function(`return ${buildEditorCheckScript(wechatCfg.titleSelectors, wechatCfg.bodySelectors)}`));
   assert.doesNotThrow(() => new Function(`return ${buildFillTitleScript(hostileTitle, wechatCfg.titleSelectors)}`));
   assert.doesNotThrow(() => new Function(`return ${buildFocusBodyScript(map.get('juejin').desktop.bodySelectors, map.get('juejin').desktop.titleSelectors, { directMarkdown: '# Hi\n`code`' })}`));
+
+  // Local image path resolution & segmented native publish splitting
+  const fakeArticlesDir = path.join(ROOT, 'articles');
+  const fakeFixturesDir = path.join(ROOT, 'fixtures');
+  assert.equal(
+    resolveLocalAssetFilePath('/api/articles/demo/asset/pic-1.png', { articlesDir: fakeArticlesDir, fixturesDir: fakeFixturesDir }),
+    path.join(fakeArticlesDir, 'demo', 'pic-1.png'),
+  );
+  assert.equal(
+    resolveLocalAssetFilePath('/api/articles/demo/asset/pic-1.png?v=2#top', { articlesDir: fakeArticlesDir, fixturesDir: fakeFixturesDir }),
+    path.join(fakeArticlesDir, 'demo', 'pic-1.png'),
+  );
+  assert.equal(
+    resolveLocalAssetFilePath('/api/articles/..%2Fsecret/asset/a.png', { articlesDir: fakeArticlesDir }),
+    null,
+    'resolveLocalAssetFilePath must block slug traversal',
+  );
+  assert.equal(
+    resolveLocalAssetFilePath('/api/articles/demo/asset/..%2Foutside.png', { articlesDir: fakeArticlesDir }),
+    null,
+    'resolveLocalAssetFilePath must block file traversal',
+  );
+  assert.equal(
+    resolveLocalAssetFilePath('/api/articles/demo/asset/evil.svg', { articlesDir: fakeArticlesDir }),
+    null,
+    'resolveLocalAssetFilePath must only allow raster image extensions',
+  );
+
+  // HTML segmentation preserves <section> wrapper, preserves captions, and keeps public https:// images intact
+  const wechatHtml = [
+    '<section style="font-size:15px;">',
+    '<p>第一段</p>',
+    '<figure><img src="/api/articles/demo/asset/local-1.png" alt="图一" /><figcaption>图一说明</figcaption></figure>',
+    '<p>中间段 <img src="https://cdn.example.com/public.png" alt="外链图" /></p>',
+    '<p><img src="/api/articles/demo/asset/local-2.jpg" alt="图二" /></p>',
+    '<p>结尾段</p>',
+    '</section>',
+  ].join('\n');
+  const htmlSegs = splitHtmlIntoSegments(wechatHtml);
+  assert.deepEqual(
+    htmlSegs.map((s) => s.type),
+    ['html', 'image', 'html', 'html', 'image', 'html'],
+    'expected alternating html/image/caption/html/image/html segments',
+  );
+  assert.equal(htmlSegs[1].url, '/api/articles/demo/asset/local-1.png');
+  assert.equal(htmlSegs[4].url, '/api/articles/demo/asset/local-2.jpg');
+  assert.ok(htmlSegs[0].html.startsWith('<section') && htmlSegs[0].html.endsWith('</section>'), 'first chunk must preserve section wrapper');
+  assert.ok(htmlSegs[2].html.includes('图一说明'), 'figcaption must be preserved after image segment');
+  assert.ok(htmlSegs[3].html.includes('https://cdn.example.com/public.png'), 'public https image must stay untouched in HTML');
+
+  // HTML without local images returns single untouched segment
+  const plainHtml = '<section><p>无本地图</p><img src="https://cdn.example.com/a.png" /></section>';
+  assert.deepEqual(splitHtmlIntoSegments(plainHtml), [{ type: 'html', html: plainHtml }]);
+
+  // Inline <img> inside <p> splits into balanced <p> chunks without unclosed tags
+  const inlineImgHtml = '<section><p style="color:#333;">前文 <img src="/api/articles/demo/asset/mid.png" alt="中图" /> 后文</p></section>';
+  const inlineSegs = splitHtmlIntoSegments(inlineImgHtml);
+  assert.deepEqual(inlineSegs.map((s) => s.type), ['html', 'image', 'html']);
+  assert.ok(inlineSegs[0].html.includes('<p style="color:#333;">前文</p>'), 'before chunk must close <p>');
+  assert.ok(inlineSegs[2].html.includes('<p style="color:#333;">后文</p>'), 'after chunk must reopen <p>');
+
+  // Markdown segmentation splits local images, skips fenced code blocks, and preserves public https:// images
+  const mdWithImgs = [
+    '开头',
+    '',
+    '```md',
+    '![代码里的图](/api/articles/demo/asset/in-code.png)',
+    '```',
+    '',
+    '![本地图](/api/articles/demo/asset/shot.webp)',
+    '',
+    '中间 ![外链](https://cdn.example.com/b.png)',
+    '',
+    '结尾',
+  ].join('\n');
+  const mdSegs = splitMarkdownIntoSegments(mdWithImgs);
+  assert.deepEqual(mdSegs.map((s) => s.type), ['markdown', 'image', 'markdown']);
+  assert.ok(mdSegs[0].text.includes('in-code.png'), 'fenced code block image must stay untouched');
+  assert.equal(mdSegs[1].url, '/api/articles/demo/asset/shot.webp');
+  assert.ok(mdSegs[2].text.includes('https://cdn.example.com/b.png'));
+
+  // compileForProtocol exposes desktopMarkdown with real local image URLs while copyText stays clipboard-safe
+  const mdAst = parseMarkdownAst('# 标题\n\n![截图](/api/articles/demo/asset/s.png)\n');
+  const juejinProto = JSON.parse(fs.readFileSync(path.join(ROOT, 'protocols', 'juejin.json'), 'utf8'));
+  const compiledJuejin = compileForProtocol(mdAst, juejinProto, { slug: 'demo' });
+  assert.ok(compiledJuejin.desktopMarkdown.includes('/api/articles/demo/asset/s.png'), 'desktopMarkdown must retain local image URL');
+  assert.ok(!compiledJuejin.copyText.includes('/api/articles/demo/asset/s.png'), 'copyText must still sanitize local image URL');
 
   // Packaging guard: desktop/package.json must ship preload + publisher + splash + updater modules
   // and keep portable unpackDirName=false so double-clicks never delete a running instance's temp dir.
