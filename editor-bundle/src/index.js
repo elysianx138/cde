@@ -622,13 +622,52 @@ const cdeTheme = EditorView.theme({
 /**
  * Create an Obsidian-style CodeMirror 6 editor inside `container`.
  */
-export function createCodeMirrorEditor(container, { onChange, initialMode = 'live', placeholderText = '在这里开始写作…  Ctrl+K 命令面板 · Ctrl+J AI 对话' } = {}) {
+export function createCodeMirrorEditor(container, {
+  onChange,
+  onImageFiles,
+  initialMode = 'live',
+  placeholderText = '在这里开始写作…  Ctrl+K 命令面板 · Ctrl+J AI 对话',
+} = {}) {
   const modeCompartment = new Compartment();
   let liveEnabled = initialMode !== 'source';
   let suppressChange = false;
   let currentCtx = { slug: null, manifest: null, assetBaseUrl: null };
 
   const modeExtensions = (isLive) => (isLive ? [livePreviewPlugin, imageWidgetField] : [sourceHighlight]);
+
+  const imageDropPasteHandler = EditorView.domEventHandlers({
+    paste(event, view) {
+      if (typeof onImageFiles !== 'function') return false;
+      const items = Array.from(event.clipboardData?.items || []);
+      const files = items
+        .filter((it) => it.kind === 'file' && String(it.type || '').startsWith('image/'))
+        .map((it) => it.getAsFile())
+        .filter(Boolean);
+      if (!files.length) return false;
+      event.preventDefault();
+      onImageFiles(files, view.state.selection.main.head);
+      return true;
+    },
+    dragover(event) {
+      if (typeof onImageFiles !== 'function') return false;
+      if (event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes('Files')) {
+        event.preventDefault();
+        return true;
+      }
+      return false;
+    },
+    drop(event, view) {
+      if (typeof onImageFiles !== 'function') return false;
+      const files = Array.from(event.dataTransfer?.files || []).filter(
+        (f) => String(f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name || ''),
+      );
+      if (!files.length) return false;
+      event.preventDefault();
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+      onImageFiles(files, pos ?? view.state.selection.main.head);
+      return true;
+    },
+  });
 
   function makeState(docText, ctx) {
     return EditorState.create({
@@ -642,6 +681,7 @@ export function createCodeMirrorEditor(container, { onChange, initialMode = 'liv
         placeholder(placeholderText),
         markdown({ base: markdownLanguage, extensions: GFM }),
         markdownShortcuts,
+        imageDropPasteHandler,
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
         assetContextField.init(() => ctx),
         modeCompartment.of(modeExtensions(liveEnabled)),
@@ -699,6 +739,16 @@ export function createCodeMirrorEditor(container, { onChange, initialMode = 'liv
       view.focus();
       const end = view.state.doc.length;
       view.dispatch({ selection: { anchor: end } });
+    },
+    insertText(text, pos = null) {
+      const insert = String(text || '');
+      const rawPos = typeof pos === 'number' ? pos : view.state.selection.main.head;
+      const anchor = Math.max(0, Math.min(view.state.doc.length, rawPos));
+      view.focus();
+      view.dispatch({
+        changes: { from: anchor, to: anchor, insert },
+        selection: { anchor: anchor + insert.length },
+      });
     },
     destroy() {
       view.destroy();

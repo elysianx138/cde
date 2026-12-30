@@ -17,6 +17,7 @@ const KERNEL_ROOT = app.isPackaged
   : path.resolve(__dirname, '..');
 const SERVER_ENTRY = path.join(KERNEL_ROOT, 'server.mjs');
 const PROTOCOLS_DIR = path.join(KERNEL_ROOT, 'protocols');
+const FIXTURES_DIR = path.join(KERNEL_ROOT, 'fixtures');
 const ASSETS_DIR = path.join(KERNEL_ROOT, 'assets');
 const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
 const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
@@ -26,6 +27,8 @@ const MAX_STDERR_CHARS = 8192;
 const publisher = createDesktopPublisher({
   protocolsDir: PROTOCOLS_DIR,
   iconPath: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+  getArticlesDir: () => (currentWorkspace ? path.join(currentWorkspace, 'articles') : ''),
+  fixturesDir: FIXTURES_DIR,
 });
 
 const updater = createDesktopUpdater({

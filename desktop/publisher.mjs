@@ -3,7 +3,9 @@
 // prompts QR/login transparently when needed, and fills title + native-pasted
 // protocol-compiled HTML/Markdown without requiring any external browser extension.
 
-import { BrowserWindow, clipboard, session } from 'electron';
+import { BrowserWindow, clipboard, nativeImage, session } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   DESKTOP_PARTITION,
   buildEditorCheckScript,
@@ -13,11 +15,46 @@ import {
   isLoginUrl,
   isSafePlatformNavUrl,
   loadDesktopProtocols,
+  resolveLocalAssetFilePath,
   resolveWechatTokenRedirect,
   sanitizeChromeUserAgent,
+  splitHtmlIntoSegments,
+  splitMarkdownIntoSegments,
 } from './publisher-core.mjs';
 
-export function createDesktopPublisher({ protocolsDir, iconPath = undefined }) {
+function htmlToPlainFallback(html) {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|blockquote|pre|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function isRealPathUnderAny(filePath, roots) {
+  let realFile;
+  try {
+    realFile = fs.realpathSync(filePath);
+  } catch {
+    return false;
+  }
+  for (const root of roots) {
+    if (!root) continue;
+    try {
+      const realRoot = fs.realpathSync(root);
+      const prefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+      if (realFile === realRoot || realFile.startsWith(prefix)) return true;
+    } catch { /* root may not exist */ }
+  }
+  return false;
+}
+
+export function createDesktopPublisher({
+  protocolsDir,
+  iconPath = undefined,
+  getArticlesDir = () => '',
+  fixturesDir = '',
+}) {
   const platformWindows = new Map();
   const childWindows = new Set();
   let activeRun = null;
@@ -260,6 +297,8 @@ export function createDesktopPublisher({ protocolsDir, iconPath = undefined }) {
     const title = String(content.title || '').trim() || '未命名稿件';
     const htmlPayload = String(content.wechatHtml || content.body || '');
     const mdPayload = String(content.markdown || '');
+    const fallbackHtml = String(content.fallbackHtml || '');
+    const fallbackMd = String(content.fallbackMarkdown || '');
 
     emit({ id: proto.id, platformId: proto.id, status: 'syncing', message: '正在打开发文窗…', draftLink: '' });
 
@@ -336,13 +375,22 @@ export function createDesktopPublisher({ protocolsDir, iconPath = undefined }) {
     const guard2 = cancelledOrClosed(proto, run, win);
     if (guard2) return guard2;
 
-    // Write compiled payload to native clipboard BEFORE focusing/pasting so even
-    // if a platform updated its DOM selectors, the user can immediately Ctrl+V.
+    // Prepare segmented payload: prose chunks + local images for native clipboard paste.
     const pasteHtml = cfg.pasteMode === 'html' && htmlPayload;
-    if (pasteHtml) {
-      clipboard.write({ html: htmlPayload, text: mdPayload || title });
+    const segments = pasteHtml
+      ? splitHtmlIntoSegments(htmlPayload)
+      : splitMarkdownIntoSegments(mdPayload || htmlPayload || title);
+    const totalImages = segments.filter((s) => s.type === 'image').length;
+    const hasLocalImages = totalImages > 0;
+
+    // Write clipboard-safe fallback (never leaking raw /api/articles/... URLs)
+    // BEFORE focusing/pasting so if login times out or selectors fail, manual Ctrl+V is clean.
+    const safeClipHtml = fallbackHtml || (!hasLocalImages ? htmlPayload : '');
+    const safeClipMd = fallbackMd || (!hasLocalImages ? mdPayload : '') || title;
+    if (pasteHtml && safeClipHtml) {
+      clipboard.write({ html: safeClipHtml, text: safeClipMd });
     } else {
-      clipboard.write({ text: mdPayload || htmlPayload || title });
+      clipboard.write({ text: safeClipMd });
     }
 
     if (!editorReady.hasBody && !editorReady.hasTitle) {
@@ -368,10 +416,12 @@ export function createDesktopPublisher({ protocolsDir, iconPath = undefined }) {
     const guard4 = cancelledOrClosed(proto, run, win);
     if (guard4) return guard4;
 
-    // 2. Focus body & fill (CodeMirror direct setValue OR native Electron webContents.paste())
+    // 2. Focus body & fill (CodeMirror direct setValue when no local images,
+    //    OR segmented native Electron webContents.paste() so platforms upload
+    //    each local image to their own CDN automatically).
     let bodyResult = { ok: false };
     try {
-      const directMarkdown = cfg.pasteMode === 'markdown' ? mdPayload : '';
+      const directMarkdown = cfg.pasteMode === 'markdown' && !hasLocalImages ? mdPayload : '';
       bodyResult = await win.webContents.executeJavaScript(
         buildFocusBodyScript(cfg.bodySelectors, cfg.titleSelectors, { directMarkdown }),
         true,
@@ -401,16 +451,91 @@ export function createDesktopPublisher({ protocolsDir, iconPath = undefined }) {
       const guard6 = cancelledOrClosed(proto, run, win);
       if (guard6) return guard6;
 
-      win.webContents.paste();
-      await sleepAbortable(550, run);
-      const guard7 = cancelledOrClosed(proto, run, win);
-      if (guard7) return guard7;
+      if (!hasLocalImages) {
+        win.webContents.paste();
+        await sleepAbortable(550, run);
+        const guard7 = cancelledOrClosed(proto, run, win);
+        if (guard7) return guard7;
 
+        return {
+          id: proto.id,
+          platformId: proto.id,
+          status: 'done',
+          message: '已填入发文窗，请核对后发布',
+          draftLink: '',
+        };
+      }
+
+      const articlesDir = typeof getArticlesDir === 'function' ? getArticlesDir() : '';
+      let pastedImages = 0;
+      let failedImages = 0;
+      let imageIndex = 0;
+
+      for (let i = 0; i < segments.length; i += 1) {
+        const guardSeg = cancelledOrClosed(proto, run, win);
+        if (guardSeg) return guardSeg;
+
+        const seg = segments[i];
+        const nextSeg = segments[i + 1];
+        if (seg.type === 'html') {
+          clipboard.write({ html: seg.html, text: htmlToPlainFallback(seg.html) });
+          win.webContents.paste();
+          await sleepAbortable(480, run);
+        } else if (seg.type === 'markdown') {
+          const textOut = nextSeg?.type === 'image' ? `${seg.text}\n\n` : seg.text;
+          clipboard.write({ text: textOut });
+          win.webContents.paste();
+          await sleepAbortable(480, run);
+        } else if (seg.type === 'image') {
+          imageIndex += 1;
+          const filePath = resolveLocalAssetFilePath(seg.url, { articlesDir, fixturesDir });
+          if (!filePath || !fs.existsSync(filePath) || !isRealPathUnderAny(filePath, [articlesDir, fixturesDir])) {
+            failedImages += 1;
+            continue;
+          }
+          const img = nativeImage.createFromPath(filePath);
+          if (img.isEmpty()) {
+            failedImages += 1;
+            continue;
+          }
+          emit({
+            id: proto.id,
+            platformId: proto.id,
+            status: 'syncing',
+            message: `正在上传配图 (${imageIndex}/${totalImages})…`,
+            draftLink: '',
+          });
+          clipboard.writeImage(img);
+          win.webContents.paste();
+          pastedImages += 1;
+          await sleepAbortable(1400, run);
+          const guardImg = cancelledOrClosed(proto, run, win);
+          if (guardImg) return guardImg;
+
+          if (i < segments.length - 1) {
+            const returns = pasteHtml ? 1 : 2;
+            try {
+              for (let r = 0; r < returns; r += 1) {
+                win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+                win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+              }
+            } catch { /* best-effort newline after image */ }
+            await sleepAbortable(180, run);
+          }
+        }
+      }
+
+      const guardEnd = cancelledOrClosed(proto, run, win);
+      if (guardEnd) return guardEnd;
+
+      const msg = failedImages > 0
+        ? `已填入发文窗（${pastedImages}/${totalImages} 张配图已粘贴），请核对缺失图片`
+        : `已填入发文窗（含 ${pastedImages} 张配图），请核对后发布`;
       return {
         id: proto.id,
         platformId: proto.id,
         status: 'done',
-        message: '已填入发文窗，请核对后发布',
+        message: msg,
         draftLink: '',
       };
     }

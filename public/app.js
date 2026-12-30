@@ -1135,7 +1135,11 @@ function renderPublishModal({ preserveFocusId = null } = {}) {
   // Honest notice for local images / conformance warnings
   const noticeParts = [];
   if (state.publish.localImages > 0) {
-    noticeParts.push(`当前稿件含 ${state.publish.localImages} 张本地配图：同步或粘贴后请在目标平台编辑器中上传替换。`);
+    noticeParts.push(
+      isDesktopMode()
+        ? `当前稿件含 ${state.publish.localImages} 张本地配图：桌面端将自动逐张粘贴上传至目标平台。`
+        : `当前稿件含 ${state.publish.localImages} 张本地配图：同步或粘贴后请在目标平台编辑器中上传替换。`,
+    );
   }
   if (state.publish.conformanceIssues.length > 0) {
     noticeParts.push(`协议校验提示：${state.publish.conformanceIssues.slice(0, 2).join('；')}`);
@@ -1356,12 +1360,27 @@ async function runMultiPublish() {
   const opts = currentCompileOpts();
   const thumb = getArticlePublicThumb();
 
+  const desktop = isDesktopMode();
   const tasks = targets.map((protocol) => {
     const compiled = compileForProtocol(ast, protocol, opts);
-    const safeMarkdown = protocol.format === 'html'
-      ? compileForProtocol(ast, { ...protocol, format: 'markdown' }, opts).copyText
+    const mdVariant = protocol.format === 'html'
+      ? compileForProtocol(ast, { ...protocol, format: 'markdown' }, opts)
+      : null;
+    const effectiveCompiled = desktop
+      ? {
+          ...compiled,
+          copyHtml: protocol.format === 'html' ? compiled.previewHtml : compiled.copyHtml,
+          copyText: protocol.format === 'markdown' ? (compiled.desktopMarkdown || compiled.copyText) : compiled.copyText,
+        }
+      : compiled;
+    const safeMarkdown = mdVariant
+      ? (desktop ? (mdVariant.desktopMarkdown || mdVariant.copyText) : mdVariant.copyText)
       : '';
-    const payload = buildCosePayload(protocol, compiled, { title, safeMarkdown, thumb });
+    const payload = buildCosePayload(protocol, effectiveCompiled, { title, safeMarkdown, thumb });
+    if (desktop) {
+      payload.content.fallbackHtml = compiled.copyHtml || '';
+      payload.content.fallbackMarkdown = mdVariant ? mdVariant.copyText : compiled.copyText;
+    }
     return {
       id: protocol.id,
       platformId: payload.platformId,
@@ -1665,6 +1684,116 @@ if (isDesktopMode() && desktopBridge.onUpdateState) {
   desktopBridge.getUpdateState?.().then(handleDesktopUpdateState).catch(() => {});
 }
 
+function isUploadableRasterFile(file) {
+  if (!file) return false;
+  const type = String(file.type || '').toLowerCase();
+  if (type === 'image/png' || type === 'image/jpeg' || type === 'image/jpg' || type === 'image/gif' || type === 'image/webp') {
+    return true;
+  }
+  const name = String(file.name || '').toLowerCase();
+  return /\.(png|jpe?g|gif|webp)$/.test(name);
+}
+
+function cleanImageAlt(filename) {
+  return String(filename || '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[\[\]()\r\n]+/g, ' ')
+    .trim();
+}
+
+async function transcodeToPngIfNeeded(file) {
+  const type = String(file?.type || '').toLowerCase();
+  const name = String(file?.name || '').toLowerCase();
+  const needsTranscode = type === 'image/webp' || type === 'image/gif' || /\.(webp|gif)$/.test(name);
+  if (!needsTranscode || typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+    return { blob: file, type: file.type || 'application/octet-stream', name: file.name || 'image.png' };
+  }
+  try {
+    const bmp = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = bmp.width;
+    canvas.height = bmp.height;
+    const ctx = canvas.getContext('2d');
+    ctx?.drawImage(bmp, 0, 0);
+    bmp.close?.();
+    const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (pngBlob && pngBlob.size > 0) {
+      const nextName = (file.name || 'image').replace(/\.[^.]+$/, '') + '.png';
+      return { blob: pngBlob, type: 'image/png', name: nextName };
+    }
+  } catch { /* fall back to original file */ }
+  return { blob: file, type: file.type || 'application/octet-stream', name: file.name || 'image.png' };
+}
+
+async function uploadAndInsertImages(files, pos = null) {
+  if (state.isFixture) {
+    showToast('基准样本为只读，请先切换到本地稿件再插入图片');
+    return;
+  }
+  const targetSlug = state.activeSlug;
+  if (!targetSlug) {
+    showToast('请先打开或新建一篇稿件');
+    return;
+  }
+  const validFiles = Array.from(files || []).filter(isUploadableRasterFile);
+  if (!validFiles.length) {
+    showToast('仅支持 PNG / JPG / GIF / WebP 图片');
+    return;
+  }
+
+  const docBefore = $('editor').value;
+  const insertedLines = [];
+  let failed = 0;
+
+  for (const file of validFiles) {
+    try {
+      const prepared = await transcodeToPngIfNeeded(file);
+      const resp = await fetch(`/api/articles/${encodeURIComponent(targetSlug)}/asset`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': prepared.type,
+          'X-Filename': encodeURIComponent(prepared.name),
+        },
+        body: prepared.blob,
+      });
+      if (!resp.ok) {
+        failed += 1;
+        continue;
+      }
+      const data = await resp.json();
+      if (data?.url) {
+        const alt = cleanImageAlt(file.name);
+        insertedLines.push(`![${alt}](${data.url})`);
+      } else {
+        failed += 1;
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+
+  if (state.activeSlug !== targetSlug || state.isFixture) return;
+
+  if (insertedLines.length) {
+    const snippet = `\n${insertedLines.join('\n\n')}\n`;
+    const safePos = $('editor').value === docBefore && typeof pos === 'number' ? pos : null;
+    if (liveEditor?.insertText) {
+      liveEditor.insertText(snippet, safePos);
+    } else {
+      $('editor').value = `${$('editor').value}${snippet}`;
+      renderPreview();
+      updateStatusBar();
+      scheduleSave();
+    }
+    loadArticles();
+    showToast(failed > 0
+      ? `已插入 ${insertedLines.length} 张图片，${failed} 张上传失败`
+      : `已插入 ${insertedLines.length} 张本地图片`);
+  } else if (failed > 0) {
+    showToast('图片上传失败，请确认格式为 PNG / JPG / GIF / WebP 且不超过 10MB');
+  }
+}
+
 function bindEvents() {
   document.querySelectorAll('.rail-btn[data-view]').forEach((b) => {
     b.addEventListener('click', () => switchView(b.dataset.view));
@@ -1695,6 +1824,9 @@ function bindEvents() {
       updateStatusBar();
       scheduleSave();
     },
+    onImageFiles(files, pos) {
+      uploadAndInsertImages(files, pos);
+    },
   });
   $('btnEditorMode').addEventListener('click', () => toggleEditorMode());
   applyEditorMode();
@@ -1713,6 +1845,23 @@ function bindEvents() {
   $('btnRefreshReview').addEventListener('click', loadC7s);
   $('btnRefreshPlugins').addEventListener('click', loadPlugins);
 
+  $('mdScroll').addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+    }
+  });
+  $('mdScroll').addEventListener('drop', (e) => {
+    if (e.defaultPrevented) return;
+    const rawFiles = Array.from(e.dataTransfer?.files || []);
+    if (!rawFiles.length) return;
+    e.preventDefault();
+    const files = rawFiles.filter(isUploadableRasterFile);
+    if (!files.length) {
+      showToast('仅支持 PNG / JPG / GIF / WebP 图片');
+      return;
+    }
+    uploadAndInsertImages(files, null);
+  });
   $('mdScroll').addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     if (e.target === $('mdScroll')) {

@@ -390,7 +390,9 @@ function compileMarkdown(blocks, protocol, opts = {}) {
       }
       case 'image_placeholder': {
         const resolved = resolveLocalPlaceholder(b.placeholder, opts);
-        if (resolved) {
+        if (resolved && !forClipboard && resolved.url) {
+          out.push(`![${resolved.caption}](${resolved.url})`);
+        } else if (resolved) {
           out.push(`[本地图片：${resolved.file}${resolved.caption ? ` · ${resolved.caption}` : ''} — 请上传后替换]`);
         } else {
           out.push(b.placeholder);
@@ -465,10 +467,12 @@ export function compileForProtocol(ast, protocol, opts = {}) {
 
   if (proto.format === 'markdown') {
     const mdText = compileMarkdown(lowered, proto, { ...opts, forClipboard: true });
+    const desktopMarkdown = compileMarkdown(lowered, proto, { ...opts, forClipboard: false });
     const previewRendered = compileHtml(lowered, { ...proto, capabilities: { ...caps, allowSection: false, styleMode: 'minimal' } }, { ...opts, forClipboard: false });
     return {
       format: 'markdown',
       markdown: mdText,
+      desktopMarkdown,
       previewHtml: previewRendered.html,
       copyHtml: null,
       copyText: mdText,
