@@ -934,6 +934,7 @@ async function runAgentChat(promptText) {
         } else if (evName === 'error') {
           hasError = true;
           a.classList.add('err');
+          bodyEl.classList.remove('ai-md');
           bodyEl.textContent = parsed?.message || 'Agent 执行失败';
           if (parsed?.authRequired) {
             errorAuthInfo = { agentId: active.id, loginCmd: parsed.loginCmd || active.cmd };
@@ -943,6 +944,7 @@ async function runAgentChat(promptText) {
     }
 
     if (!hasError && !fullReply.trim()) {
+      bodyEl.classList.remove('ai-md');
       bodyEl.textContent = articleEditInfo ? '已直接修改当前稿件。' : '（无输出）';
     } else if (!hasError && fullReply.trim()) {
       state.agentHistory.push({ role: 'user', content: prompt });
@@ -951,10 +953,14 @@ async function runAgentChat(promptText) {
     }
   } catch (err) {
     if (err?.name === 'AbortError') {
-      if (!fullReply.trim()) bodyEl.textContent = '已停止生成';
+      if (!fullReply.trim()) {
+        bodyEl.classList.remove('ai-md');
+        bodyEl.textContent = '已停止生成';
+      }
     } else {
       hasError = true;
       a.classList.add('err');
+      bodyEl.classList.remove('ai-md');
       bodyEl.textContent = err?.message || 'Agent 调用失败';
     }
   } finally {

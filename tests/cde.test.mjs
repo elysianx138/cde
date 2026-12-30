@@ -1329,6 +1329,12 @@ test('public/vendor/oss-kit.js bundles js-yaml, marked, highlight.js, and diff s
   const d = computeLineDiff('第一行\n第二行\n', '第一行\n第二行改写\n第三行\n');
   assert.equal(d.removed, 1);
   assert.equal(d.added, 2);
+
+  // Prototype pollution guard in YAML frontmatter
+  const evilFm = parseFrontmatter('---\ntitle: safe\n__proto__:\n  polluted: yes\npublished:\n  constructor: bad\n  wechat: 2026-12-30\n---\n\nbody\n');
+  assert.equal(evilFm.extra.polluted, undefined, '__proto__ must not tamper with extra prototype');
+  assert.equal(Object.prototype.hasOwnProperty.call(evilFm.meta.published, 'constructor'), false, 'constructor must be rejected in published');
+  assert.equal(evilFm.meta.published.wechat, '2026-12-30');
 });
 
 test('frontmatter.js parses, serializes, preserves custom Obsidian properties, and strips cleanly in publish AST', () => {

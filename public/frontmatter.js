@@ -16,6 +16,7 @@ export function normalizeArticleStatus(raw) {
 }
 
 const FM_RE = /^---\r?\n(?:---(?:\r?\n|$)|([\s\S]*?)\r?\n---(?:\r?\n|$))/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function normalizePublishedMap(raw) {
   const out = {};
@@ -23,14 +24,14 @@ function normalizePublishedMap(raw) {
   if (Array.isArray(raw)) {
     for (const item of raw) {
       const pid = String(item || '').trim().toLowerCase();
-      if (pid && /^[a-z0-9_-]{1,32}$/.test(pid)) out[pid] = 'true';
+      if (pid && !UNSAFE_KEYS.has(pid) && /^[a-z0-9_-]{1,32}$/.test(pid)) out[pid] = 'true';
     }
     return out;
   }
   if (typeof raw === 'object') {
     for (const [k, v] of Object.entries(raw)) {
       const pid = String(k || '').trim().toLowerCase();
-      if (!pid || !/^[a-z0-9_-]{1,32}$/.test(pid)) continue;
+      if (!pid || UNSAFE_KEYS.has(pid) || !/^[a-z0-9_-]{1,32}$/.test(pid)) continue;
       if (v !== null && v !== undefined && v !== false && String(v).trim() !== '') {
         out[pid] = String(v).trim();
       }
@@ -76,7 +77,7 @@ export function parseFrontmatter(raw) {
 
   const extra = {};
   for (const [k, v] of Object.entries(doc)) {
-    if (k === 'title' || k === 'status' || k === 'published') continue;
+    if (k === 'title' || k === 'status' || k === 'published' || UNSAFE_KEYS.has(k)) continue;
     extra[k] = v;
   }
 
@@ -112,7 +113,7 @@ export function serializeFrontmatter(rawOrBody, updates = {}, existingSource = n
   if (updates.published && typeof updates.published === 'object') {
     for (const [k, v] of Object.entries(updates.published)) {
       const pid = String(k || '').trim().toLowerCase();
-      if (!pid || !/^[a-z0-9_-]{1,32}$/.test(pid)) continue;
+      if (!pid || UNSAFE_KEYS.has(pid) || !/^[a-z0-9_-]{1,32}$/.test(pid)) continue;
       if (v) nextPublished[pid] = String(v).trim();
       else delete nextPublished[pid];
     }
@@ -130,7 +131,7 @@ export function serializeFrontmatter(rawOrBody, updates = {}, existingSource = n
   }
 
   for (const [k, v] of Object.entries(parsedSource.extra || {})) {
-    if (k === 'title' || k === 'status' || k === 'published') continue;
+    if (k === 'title' || k === 'status' || k === 'published' || UNSAFE_KEYS.has(k)) continue;
     outObj[k] = v;
   }
 

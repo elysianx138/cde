@@ -68,6 +68,11 @@ function safeHref(raw) {
   return '';
 }
 
+function safeImageSrc(raw) {
+  const s = String(raw || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '';
+}
+
 export function loadYaml(text) {
   return yamlLoad(String(text ?? ''), { schema: JSON_SCHEMA });
 }
@@ -84,7 +89,8 @@ export function dumpYaml(obj) {
 
 export function highlightCode(code, lang = '') {
   const source = String(code ?? '');
-  const cleanLang = String(lang || '').trim().toLowerCase().replace(/[^a-z0-9_+-]/g, '');
+  const firstToken = String(lang || '').trim().split(/\s+/)[0] || '';
+  const cleanLang = firstToken.toLowerCase().replace(/[^a-z0-9_+-]/g, '');
   try {
     if (cleanLang && hljs.getLanguage(cleanLang)) {
       const res = hljs.highlight(source, { language: cleanLang, ignoreIllegals: true });
@@ -114,7 +120,7 @@ const aiMarked = new Marked({
     },
     image(token) {
       const alt = escHtml(token?.text || '');
-      const src = safeHref(token?.href);
+      const src = safeImageSrc(token?.href);
       if (!src) return alt;
       return `<img src="${escHtml(src)}" alt="${alt}" loading="lazy" />`;
     },
@@ -138,6 +144,7 @@ export function computeLineDiff(beforeText, afterText, { maxLines = 120 } = {}) 
   const parts = diffLines(String(beforeText ?? ''), String(afterText ?? ''));
   let added = 0;
   let removed = 0;
+  let truncated = false;
   const lines = [];
 
   for (const part of parts) {
@@ -147,11 +154,13 @@ export function computeLineDiff(beforeText, afterText, { maxLines = 120 } = {}) 
       added += rawLines.length;
       for (const t of rawLines) {
         if (lines.length < maxLines) lines.push({ type: 'add', text: t });
+        else truncated = true;
       }
     } else if (part.removed) {
       removed += rawLines.length;
       for (const t of rawLines) {
         if (lines.length < maxLines) lines.push({ type: 'del', text: t });
+        else truncated = true;
       }
     } else if (rawLines.length) {
       // Keep at most 1 context line on each boundary for compactness
@@ -164,7 +173,7 @@ export function computeLineDiff(beforeText, afterText, { maxLines = 120 } = {}) 
   return {
     added,
     removed,
-    truncated: added + removed > maxLines,
+    truncated,
     lines,
   };
 }
