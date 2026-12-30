@@ -18,7 +18,7 @@
   },
   "desktop": {
     "loginUrl": "https://mp.163.com/",
-    "publishUrl": "https://mp.163.com/#/article-publish",
+    "publishUrl": "https://mp.163.com/subscribe_v4/index.html#/article-publish",
     "cookieDomains": ["mp.163.com", "163.com"],
     "authCookies": ["NTES_SESS", "S_INFO", "P_INFO"],
     "loginUrlHints": ["/login", "reg.163.com"],
