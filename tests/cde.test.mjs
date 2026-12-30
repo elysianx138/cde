@@ -64,6 +64,7 @@ import {
   listAgentModels,
   parseAgentModelsOutput,
   quoteWinCmdArg,
+  readLocalConfiguredModels,
   sanitizeModelId,
   spawnLocalAgent,
   stripAnsi,
@@ -1419,23 +1420,66 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
     const codexSpec = AGENT_CATALOG.find((a) => a.id === 'codex');
     const geminiSpec = AGENT_CATALOG.find((a) => a.id === 'gemini');
     assert.ok(agySpec, 'Antigravity (agy) must be in AGENT_CATALOG');
-    assert.deepEqual(buildAgentSpawnArgs(agySpec, 'gemini-helium-medium'), ['-p', '--output-format', 'text', '--model', 'gemini-helium-medium']);
-    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-5.4'), ['exec', '-m', 'gpt-5.4', '-']);
-    assert.deepEqual(buildAgentSpawnArgs(geminiSpec, 'gemini-2.5-pro'), ['-m', 'gemini-2.5-pro', '-p', '']);
-    assert.deepEqual(buildAgentSpawnArgs(agySpec, '--bad'), ['-p', '--output-format', 'text']);
+    assert.deepEqual(buildAgentSpawnArgs(agySpec, 'gemini-helium-medium', '', 'hello'), ['--output-format', 'text', '--mode', 'accept-edits', '--model', 'gemini-helium-medium', '--print', 'hello']);
+    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-6.3-astra', 'high'), ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=high', '-']);
+    assert.deepEqual(buildAgentSpawnArgs(geminiSpec, 'gemini-2.5-pro'), ['-m', 'gemini-2.5-pro', '-y', '-p', '']);
+    assert.deepEqual(buildAgentSpawnArgs(agySpec, '--bad'), ['--output-format', 'text', '--mode', 'accept-edits']);
     const unknownModels = await listAgentModels('unknown');
     assert.ok(unknownModels.error, 'unknown agentId must return error');
 
-    const parsedAgy = parseAgentModelsOutput('agy', 'Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-helium-medium\tGemini Helium (Medium)\n');
+    const parsedAgy = parseAgentModelsOutput('agy', 'Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-medium\tGemini Neon (Medium)\ngemini-helium-low\tGemini Helium (Low)\n');
     assert.deepEqual(parsedAgy, [
-      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
-      { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+      {
+        id: 'gemini-4-neon',
+        label: 'Gemini Neon',
+        efforts: ['medium', 'high'],
+        effortModels: { high: 'gemini-4-neon-high', medium: 'gemini-4-neon-medium' },
+        defaultEffort: 'medium',
+      },
+      {
+        id: 'gemini-helium',
+        label: 'Gemini Helium',
+        efforts: ['low'],
+        effortModels: { low: 'gemini-helium-low' },
+        defaultEffort: 'low',
+      },
     ]);
     const parsedOc = parseAgentModelsOutput('opencode', 'opencode/big-pickle\nopencode/deepseek-v4.1-flash-free\ninvalid line\n');
     assert.deepEqual(parsedOc, [
       { id: 'opencode/big-pickle', label: 'big-pickle' },
       { id: 'opencode/deepseek-v4.1-flash-free', label: 'deepseek-v4.1-flash-free' },
     ]);
+
+    // Real local Codex models_cache.json discovery (filters out visibility === 'hide' & reads reasoning levels)
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cde-home-'));
+    try {
+      fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeHome, '.codex', 'models_cache.json'),
+        JSON.stringify({
+          models: [
+            {
+              slug: 'gpt-6.3-astra',
+              display_name: 'GPT-6.3-Astra',
+              visibility: 'list',
+              default_reasoning_level: 'low',
+              supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }],
+            },
+            { slug: 'gpt-reserve', display_name: 'GPT-Reserve', visibility: 'hide' },
+          ],
+        }),
+        'utf8',
+      );
+      const codexModels = readLocalConfiguredModels('codex', { homeDir: fakeHome });
+      assert.deepEqual(codexModels, [{
+        id: 'gpt-6.3-astra',
+        label: 'GPT-6.3-Astra',
+        efforts: ['low', 'high'],
+        defaultEffort: 'low',
+      }]);
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
   }

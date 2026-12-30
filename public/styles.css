@@ -2098,11 +2098,34 @@ body.resizing * {
   color: var(--t3);
   flex-shrink: 0;
 }
+.apt-brand {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.apt-brand svg,
+.apt-brand img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  border-radius: 3px;
+  display: block;
+}
 .apt-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.apt-effort {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t3);
+  flex-shrink: 0;
+}
+.apt-effort[hidden] { display: none; }
 
 .agent-popover {
   position: absolute;
@@ -2172,13 +2195,87 @@ body.resizing * {
   position: relative;
 }
 .ap-rail-btn:hover { background: rgba(0, 0, 0, 0.05); color: var(--t1); }
-.ap-rail-btn.active { background: var(--surface); color: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
-.ap-rail-btn.offline { opacity: 0.4; }
-.ap-rail-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ap-rail-btn.active { background: var(--surface); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.ap-rail-btn.offline { opacity: 0.35; filter: grayscale(1); }
+.ap-rail-btn svg,
+.ap-rail-btn img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
+  display: block;
+}
+.ai-edit-badge {
+  font-size: 11px;
+  color: var(--green);
+  font-weight: 500;
+  margin-right: 4px;
+}
 .ap-loading-note {
   padding: 6px 9px;
   font-size: 11px;
   color: var(--t4);
+}
+.ap-effort-bar {
+  border-top: 1px solid var(--line-soft);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--surface-alt);
+}
+.ap-effort-bar[hidden] { display: none; }
+.ap-effort-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t1);
+  min-width: 44px;
+}
+.ap-effort-track {
+  flex: 1;
+  height: 22px;
+  padding: 2px;
+  border-radius: 99px;
+  background: rgba(0, 0, 0, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+}
+.ap-effort-dot {
+  flex: 1;
+  height: 18px;
+  border: none;
+  border-radius: 99px;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 0.12s;
+}
+.ap-effort-dot::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--t4);
+  transition: all 0.12s;
+}
+.ap-effort-dot.filled {
+  background: rgba(29, 29, 31, 0.12);
+}
+.ap-effort-dot.filled::before {
+  background: var(--t2);
+}
+.ap-effort-dot.active {
+  background: var(--t1);
+}
+.ap-effort-dot.active::before {
+  width: 6px;
+  height: 6px;
+  background: #fff;
 }
 
 .ap-list {

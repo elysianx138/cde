@@ -7,6 +7,7 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const AGENT_CATALOG = Object.freeze([
@@ -14,58 +15,48 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'agy',
     name: 'Antigravity',
     cmd: 'agy',
-    args: ['-p', '--output-format', 'text'],
+    args: ['--output-format', 'text', '--mode', 'accept-edits'],
+    promptFlag: '--print',
     modelFlag: '--model',
     listModelsArgs: ['models'],
     loginHint: 'agy',
     installHint: '安装 Antigravity CLI (agy)',
-    fallbackModels: [
-      { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
-      { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
-      { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
-      { id: 'gemini-4-hydrogen-medium', label: 'Gemini Hydrogen (Medium)' },
-    ],
+    fallbackModels: [],
   },
   {
     id: 'claude',
     name: 'Claude Code',
     cmd: 'claude',
-    args: ['-p', '--output-format', 'text'],
+    args: ['-p', '--output-format', 'text', '--permission-mode', 'acceptEdits'],
     modelFlag: '--model',
+    effortFlag: '--effort',
     loginHint: 'claude',
     installHint: 'npm i -g @anthropic-ai/claude-code',
     fallbackModels: [
-      { id: 'sonnet', label: 'Claude Sonnet' },
-      { id: 'opus', label: 'Claude Opus' },
-      { id: 'haiku', label: 'Claude Haiku' },
+      { id: 'sonnet', label: 'Claude Sonnet', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' },
+      { id: 'opus', label: 'Claude Opus', efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' },
+      { id: 'haiku', label: 'Claude Haiku', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
     ],
   },
   {
     id: 'codex',
     name: 'Codex CLI',
     cmd: 'codex',
-    args: ['exec', '-'],
+    args: ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-'],
     modelFlag: '-m',
     loginHint: 'codex login',
     installHint: 'npm i -g @openai/codex',
-    fallbackModels: [
-      { id: 'gpt-5.4', label: 'GPT-5.4' },
-      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
-      { id: 'o3', label: 'o3' },
-    ],
+    fallbackModels: [],
   },
   {
     id: 'gemini',
     name: 'Gemini CLI',
     cmd: 'gemini',
-    args: ['-p', ''],
+    args: ['-y', '-p', ''],
     modelFlag: '-m',
     loginHint: 'gemini',
     installHint: 'npm i -g @google/gemini-cli',
-    fallbackModels: [
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-    ],
+    fallbackModels: [],
   },
   {
     id: 'opencode',
@@ -80,6 +71,119 @@ export const AGENT_CATALOG = Object.freeze([
   },
 ]);
 
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+
+export function sanitizeEffort(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return VALID_EFFORTS.has(s) ? s : '';
+}
+
+function sortEfforts(list) {
+  const uniq = Array.from(new Set(list.map(sanitizeEffort).filter(Boolean)));
+  return uniq.sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b));
+}
+
+export function groupAgyModels(rawModels) {
+  const families = new Map();
+  const order = [];
+  for (const item of rawModels || []) {
+    const id = sanitizeModelId(item?.id);
+    if (!id) continue;
+    const label = String(item?.label || id).trim();
+    const idMatch = id.match(/^(.+)-(low|medium|high|xhigh|max)$/i);
+    const labelMatch = label.match(/^(.+?)\s*\((Low|Medium|High|XHigh|Max)\)$/i);
+    if (idMatch && labelMatch) {
+      const baseId = idMatch[1];
+      const eff = sanitizeEffort(idMatch[2]);
+      const baseLabel = labelMatch[1].trim();
+      if (!families.has(baseId)) {
+        const entry = { id: baseId, label: baseLabel, efforts: [], effortModels: {}, defaultEffort: 'medium' };
+        families.set(baseId, entry);
+        order.push(entry);
+      }
+      const entry = families.get(baseId);
+      if (eff) {
+        entry.effortModels[eff] = id;
+        if (!entry.efforts.includes(eff)) entry.efforts.push(eff);
+      }
+    } else if (!families.has(id)) {
+      const entry = { id, label, efforts: [], effortModels: null, defaultEffort: '' };
+      families.set(id, entry);
+      order.push(entry);
+    }
+  }
+  for (const entry of order) {
+    if (entry.efforts.length) {
+      entry.efforts = sortEfforts(entry.efforts);
+      entry.defaultEffort = entry.efforts.includes('medium') ? 'medium' : entry.efforts[0];
+    }
+  }
+  return order;
+}
+
+export function readLocalConfiguredModels(agentId, { homeDir = os.homedir() } = {}) {
+  if (!homeDir) return [];
+  const seen = new Set();
+  const out = [];
+  const push = (rawId, rawLabel, extra = {}) => {
+    const id = sanitizeModelId(rawId);
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    out.push({ id, label: String(rawLabel || '').trim() || id, ...extra });
+  };
+
+  if (agentId === 'codex') {
+    const cacheFile = path.join(homeDir, '.codex', 'models_cache.json');
+    try {
+      const data = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+      const list = Array.isArray(data?.models) ? data.models : [];
+      for (const m of list) {
+        if (m?.visibility === 'hide') continue;
+        const rawEfforts = Array.isArray(m?.supported_reasoning_levels)
+          ? m.supported_reasoning_levels.map((x) => (typeof x === 'string' ? x : x?.effort))
+          : [];
+        const efforts = sortEfforts(rawEfforts);
+        const defEff = sanitizeEffort(m?.default_reasoning_level) || (efforts.includes('medium') ? 'medium' : (efforts[0] || ''));
+        push(m?.slug || m?.id, m?.display_name || m?.name || m?.slug, {
+          efforts,
+          defaultEffort: defEff,
+        });
+      }
+    } catch { /* no cache file */ }
+
+    const cfgFile = path.join(homeDir, '.codex', 'config.toml');
+    try {
+      const toml = fs.readFileSync(cfgFile, 'utf8');
+      const m = toml.match(/^\s*model\s*=\s*"([^"]+)"/m);
+      if (m) push(m[1], m[1], { efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' });
+    } catch { /* no config.toml */ }
+    return out;
+  }
+
+  if (agentId === 'claude') {
+    const cfgFile = path.join(homeDir, '.claude', 'settings.json');
+    try {
+      const j = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      if (typeof j?.model === 'string') {
+        push(j.model, j.model, { efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' });
+      }
+    } catch { /* ignore */ }
+    return out;
+  }
+
+  if (agentId === 'gemini') {
+    const cfgFile = path.join(homeDir, '.gemini', 'settings.json');
+    try {
+      const j = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      if (typeof j?.model === 'string') push(j.model, j.model);
+    } catch { /* ignore */ }
+    return out;
+  }
+
+  return [];
+}
+
 export function sanitizeModelId(raw) {
   const s = String(raw || '').trim();
   if (!s || s.length > 120) return '';
@@ -88,23 +192,55 @@ export function sanitizeModelId(raw) {
   return s;
 }
 
-export function buildAgentSpawnArgs(spec, rawModel = '') {
+export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawPrompt = '') {
   const base = Array.isArray(spec?.args) ? [...spec.args] : [];
   const model = sanitizeModelId(rawModel);
-  if (!model || !spec?.modelFlag) return base;
+  const effort = sanitizeEffort(rawEffort);
 
-  if (spec.id === 'codex') {
-    // `codex exec -m <model> -` (model flag must precede stdin `-`)
+  if (spec?.id === 'codex') {
+    // `codex exec --skip-git-repo-check -s workspace-write -m <model> -c model_reasoning_effort=<effort> -`
+    const extra = [];
+    if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
+    if (effort) extra.push('-c', `model_reasoning_effort=${effort}`);
+    if (!extra.length) return base;
     const dashIdx = base.lastIndexOf('-');
     if (dashIdx >= 0) {
-      base.splice(dashIdx, 0, spec.modelFlag, model);
+      base.splice(dashIdx, 0, ...extra);
       return base;
     }
+    return [...base, ...extra];
   }
-  if (spec.id === 'gemini') {
-    return [spec.modelFlag, model, ...base];
+
+  if (spec?.id === 'gemini') {
+    return model && spec.modelFlag ? [spec.modelFlag, model, ...base] : base;
   }
-  return [...base, spec.modelFlag, model];
+
+  if (spec?.id === 'claude') {
+    const extra = [];
+    if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
+    if (effort && spec.effortFlag) extra.push(spec.effortFlag, effort);
+    return [...base, ...extra];
+  }
+
+  if (spec?.id === 'agy') {
+    const extra = [];
+    if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
+    if (effort && !/-(low|medium|high|xhigh|max)$/i.test(model)) {
+      extra.push('--effort', effort);
+    }
+    if (spec.promptFlag) {
+      // agy.exe requires --print <prompt> directly in argv (native executable, no shell);
+      // clamp to stay safely below Windows 32KB CreateProcessW limit.
+      const p = String(rawPrompt || '').trim().slice(0, 12_000);
+      if (p) extra.push(spec.promptFlag, p);
+    }
+    return [...base, ...extra];
+  }
+
+  if (model && spec?.modelFlag) {
+    return [...base, spec.modelFlag, model];
+  }
+  return base;
 }
 
 export function parseAgentModelsOutput(agentId, stdoutText) {
@@ -147,7 +283,7 @@ export function parseAgentModelsOutput(agentId, stdoutText) {
       }
     }
   }
-  return out;
+  return agentId === 'agy' ? groupAgyModels(out) : out;
 }
 
 export function classifyAgentError(agent, stderrText, exitCode) {
@@ -283,11 +419,18 @@ export function getCachedAgentModels(agentId) {
   return entry ? entry.models : null;
 }
 
-export function discoverLocalAgents({ env = process.env, platform = process.platform } = {}) {
+export function discoverLocalAgents({ env = process.env, platform = process.platform, homeDir = os.homedir() } = {}) {
   const agents = AGENT_CATALOG.map((item) => {
     const resolvedPath = findExecutable(item.cmd, { env, platform });
     const cached = getCachedAgentModels(item.id);
-    const models = cached && cached.length ? cached : (item.fallbackModels || []);
+    const localModels = resolvedPath ? readLocalConfiguredModels(item.id, { homeDir }) : [];
+    let models = cached && cached.length ? cached : localModels;
+    if (!models.length) {
+      models = item.fallbackModels || [];
+    } else if (item.id === 'claude' && item.fallbackModels?.length) {
+      const seen = new Set(models.map((m) => m.id));
+      models = [...models, ...item.fallbackModels.filter((m) => !seen.has(m.id))];
+    }
     return {
       id: item.id,
       name: item.name,
@@ -296,7 +439,7 @@ export function discoverLocalAgents({ env = process.env, platform = process.plat
       path: resolvedPath || '',
       installHint: item.installHint,
       supportsLiveModels: Boolean(item.listModelsArgs),
-      modelsLive: Boolean(cached && cached.length),
+      modelsLive: Boolean((cached && cached.length) || localModels.length),
       models,
     };
   });
@@ -404,7 +547,10 @@ export function buildCreatorPrompt({
   prompt,
   articleTitle = '',
   articleContent = '',
+  articlePath = '',
+  articleDir = '',
   stylePreview = '',
+  history = [],
 }) {
   const userAsk = String(prompt || '').trim();
   const title = String(articleTitle || '').trim();
@@ -412,15 +558,31 @@ export function buildCreatorPrompt({
   const style = String(stylePreview || '').trim().slice(0, 2000);
 
   const sections = [
-    '你是 CDE（创作者开发环境）里的写作协作编辑。请基于以下当前稿件上下文直接回应创作者的要求。',
-    '要求：保持创作者原有语气，不编造事实，直接给出可复制或可替换进正文的中文内容，不要寒暄废话。',
+    '你是 CDE（创作者开发环境）里的原生写作 Agent。你可以自由使用本机原生能力（包括直接读写当前稿件文件、联网搜索资料、生成并保存配图等）。',
+    '规则：1）保持创作者原有语气，不编造事实，直接高效执行，不要寒暄废话；2）如果创作者要求修改、润色、扩写、重写或插入配图，请直接编辑下方指定的本地稿件文件（务必保留文件顶部的 YAML Frontmatter `---` 元信息块），并在回复中简述改动；3）若生成图片，请保存到稿件所在目录并用相对路径 `./文件名.png` 插入正文；4）如果只是讨论、提问或起标题，直接回复文字即可，不要改动文件。',
   ];
 
+  if (articlePath) {
+    sections.push(`【当前稿件本地路径】\n文件：${articlePath}${articleDir ? `\n目录：${articleDir}` : ''}`);
+  }
   if (style) {
     sections.push(`【专栏风格规范】\n${style}`);
   }
   if (title || body) {
-    sections.push(`【当前稿件】\n标题：${title || '未命名稿件'}\n\n${body}`);
+    sections.push(`【当前稿件快照】\n标题：${title || '未命名稿件'}\n\n${body}`);
+  }
+  if (Array.isArray(history) && history.length) {
+    const recent = history
+      .slice(-8)
+      .map((m) => {
+        const role = m?.role === 'assistant' ? '编辑助手' : '创作者';
+        const text = String(m?.content || '').trim().slice(0, 3000);
+        return text ? `${role}：${text}` : '';
+      })
+      .filter(Boolean);
+    if (recent.length) {
+      sections.push(`【本轮对话历史】\n${recent.join('\n\n')}`);
+    }
   }
   sections.push(`【创作者指令】\n${userAsk}`);
 
@@ -458,6 +620,7 @@ export function killProcessTree(child, platform = process.platform) {
 export function spawnLocalAgent({
   agentId,
   model = '',
+  effort = '',
   prompt,
   cwd,
   env = process.env,
@@ -475,8 +638,9 @@ export function spawnLocalAgent({
     throw new Error(`Invalid executable path for ${spec.name}`);
   }
 
-  const finalArgs = buildAgentSpawnArgs(spec, model);
+  const finalArgs = buildAgentSpawnArgs(spec, model, effort, prompt);
   const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(execPath);
+  const usesArgvPrompt = Boolean(spec.promptFlag && !isWinBatch);
   let child;
   if (isWinBatch) {
     const quotedArgs = finalArgs.map(quoteWinCmdArg).join(' ');
@@ -492,7 +656,7 @@ export function spawnLocalAgent({
     child = spawn(execPath, finalArgs, {
       cwd,
       env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: [usesArgvPrompt ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
   }

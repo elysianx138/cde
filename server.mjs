@@ -1079,6 +1079,16 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 503, { error: '未检测到本机 CLI Agent（支持 Antigravity / Claude Code / Codex / Gemini / OpenCode）' });
       }
       const requestedModel = typeof payload.model === 'string' ? payload.model.trim() : '';
+      const requestedEffort = typeof payload.effort === 'string' ? payload.effort.trim() : '';
+      const history = Array.isArray(payload.history) ? payload.history.slice(-10) : [];
+      const articleSlug = typeof payload.slug === 'string' ? payload.slug.trim() : '';
+      const articleLoc = articleSlug ? resolveArticleLocation(articleSlug) : null;
+      const articleFilePath = articleLoc?.mdPath || '';
+      const articleDirPath = articleLoc?.dir || (fs.existsSync(ARTICLES_DIR) ? ARTICLES_DIR : WORKSPACE_ROOT);
+      let beforeRaw = null;
+      if (articleFilePath && fs.existsSync(articleFilePath)) {
+        try { beforeRaw = fs.readFileSync(articleFilePath, 'utf8'); } catch { beforeRaw = null; }
+      }
 
       let stylePreview = '';
       if (payload.includeStyle !== false) {
@@ -1090,7 +1100,10 @@ const server = http.createServer(async (req, res) => {
         prompt,
         articleTitle: payload.title || '',
         articleContent: payload.content || '',
+        articlePath: articleFilePath,
+        articleDir: articleDirPath,
         stylePreview,
+        history,
       });
 
       let spawned;
@@ -1098,8 +1111,9 @@ const server = http.createServer(async (req, res) => {
         spawned = spawnLocalAgent({
           agentId,
           model: requestedModel,
+          effort: requestedEffort,
           prompt: fullPrompt,
-          cwd: fs.existsSync(ARTICLES_DIR) ? ARTICLES_DIR : WORKSPACE_ROOT,
+          cwd: articleDirPath,
         });
       } catch (err) {
         return sendJson(res, 503, { error: err instanceof Error ? err.message : 'Agent 启动失败' });
@@ -1161,6 +1175,22 @@ const server = http.createServer(async (req, res) => {
       });
 
       child.on('close', (code) => {
+        if (!closed && articleFilePath && beforeRaw !== null && fs.existsSync(articleFilePath)) {
+          try {
+            const afterRaw = fs.readFileSync(articleFilePath, 'utf8');
+            if (afterRaw !== beforeRaw) {
+              const updated = readArticle(articleSlug);
+              const beforeParsed = parseFrontmatter(beforeRaw);
+              if (updated) {
+                sendEvent('article_updated', {
+                  slug: articleSlug,
+                  article: updated,
+                  beforeContent: beforeParsed.body,
+                });
+              }
+            }
+          } catch { /* ignore disk read error */ }
+        }
         if (code && code !== 0 && !closed) {
           const info = classifyAgentError(agent, stderrBuf, code);
           sendEvent('error', info);
