@@ -58,9 +58,16 @@ const state = {
   plugins: [],
   agents: [],
   selectedAgentId: localStorage.getItem('cde.agentId') || '',
+  selectedModelByAgent: (() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('cde.agentModels') || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
+  })(),
+  agentModelsLoading: new Set(),
   agentOpen: localStorage.getItem('cde.agentOpen') !== 'false',
   agentSide: localStorage.getItem('cde.agentSide') === 'left' ? 'left' : 'right',
-  agentProviderFilter: 'all',
+  agentProviderFilter: '',
   agentStreaming: false,
   agentAbortCtrl: null,
   attachedRefs: [],
@@ -339,10 +346,31 @@ const SEND_SVG = '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></sv
 const STOP_SVG = '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>';
 const CHECK_SVG = '<svg class="ap-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>';
 
+const AGENT_PROVIDER_ICONS = {
+  agy: '<svg viewBox="0 0 24 24"><path d="M5 19 12 4l7 15"/><path d="M8.5 14.5c2.2-1.8 4.8-1.8 7 0"/></svg>',
+  claude: '<svg viewBox="0 0 24 24"><path d="M12 3v18M4.5 7.5l15 9M19.5 7.5l-15 9"/></svg>',
+  codex: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M9.5 9.5 7 12l2.5 2.5M14.5 9.5 17 12l-2.5 2.5"/></svg>',
+  gemini: '<svg viewBox="0 0 24 24"><path d="M12 3c1.6 4.8 4.2 7.4 9 9-4.8 1.6-7.4 4.2-9 9-1.6-4.8-4.2-7.4-9-9 4.8-1.6 7.4-4.2 9-9Z"/></svg>',
+  opencode: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="m8.5 10 2.5 2-2.5 2M13 14h3"/></svg>',
+};
+
+function saveSelectedModels() {
+  try { localStorage.setItem('cde.agentModels', JSON.stringify(state.selectedModelByAgent)); } catch { /* ignore */ }
+}
+
 function getActiveAgent() {
   return state.agents.find((a) => a.id === state.selectedAgentId && a.available)
     || state.agents.find((a) => a.available)
     || null;
+}
+
+function getActiveModel(agent = getActiveAgent()) {
+  if (!agent) return null;
+  const models = Array.isArray(agent.models) ? agent.models : [];
+  const savedId = state.selectedModelByAgent[agent.id] || '';
+  const hit = models.find((m) => m.id === savedId);
+  if (hit) return hit;
+  return models[0] || null;
 }
 
 function closeAgentPopover() {
@@ -355,46 +383,73 @@ function renderAgentPopover() {
   const list = $('agentPickerList');
   if (!rail || !list) return;
 
-  const railItems = [
-    { id: 'all', label: '全', title: '全部智能体' },
-    { id: 'claude', label: 'C', title: 'Claude Code' },
-    { id: 'codex', label: 'X', title: 'Codex CLI' },
-    { id: 'gemini', label: 'G', title: 'Gemini CLI' },
-    { id: 'opencode', label: 'O', title: 'OpenCode' },
-  ];
-  rail.innerHTML = railItems.map((it) => `
-    <button class="ap-rail-btn ${state.agentProviderFilter === it.id ? 'active' : ''}" data-ap-prov="${it.id}" type="button" title="${esc(it.title)}">${esc(it.label)}</button>`).join('');
+  const active = getActiveAgent();
+  const activeModel = getActiveModel(active);
+  if (!state.agentProviderFilter || !state.agents.some((a) => a.id === state.agentProviderFilter)) {
+    state.agentProviderFilter = active?.id || state.agents[0]?.id || 'agy';
+  }
+
+  rail.innerHTML = state.agents.map((a) => {
+    const icon = AGENT_PROVIDER_ICONS[a.id] || esc(a.name.slice(0, 1));
+    return `
+      <button class="ap-rail-btn ${state.agentProviderFilter === a.id ? 'active' : ''} ${a.available ? '' : 'offline'}" data-ap-prov="${esc(a.id)}" type="button" title="${esc(a.name)}${a.available ? '' : '（未安装）'}">${icon}</button>`;
+  }).join('');
+
   rail.querySelectorAll('[data-ap-prov]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       state.agentProviderFilter = btn.dataset.apProv;
+      const target = state.agents.find((a) => a.id === state.agentProviderFilter);
+      if (target?.available && target.supportsLiveModels && !target.modelsLive && !state.agentModelsLoading.has(target.id)) {
+        loadAgentModels(target.id);
+      }
       renderAgentPopover();
     });
   });
 
   const q = ($('agentPickerSearch')?.value || '').trim().toLowerCase();
-  const active = getActiveAgent();
-  const filtered = state.agents.filter((a) => {
-    if (state.agentProviderFilter !== 'all' && a.id !== state.agentProviderFilter) return false;
-    if (!q) return true;
-    return a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q);
-  });
+  const rows = [];
+  const sourceAgents = q
+    ? state.agents
+    : state.agents.filter((a) => a.id === state.agentProviderFilter);
 
-  list.innerHTML = filtered.map((a) => {
-    const isSelected = active && a.id === active.id;
-    return `
-      <button class="ap-item ${isSelected ? 'active' : ''}" data-pick-agent="${esc(a.id)}" type="button" ${a.available ? '' : 'disabled'}>
-        <i class="sb-dot ${a.available ? 'ok' : ''}"></i>
-        <span class="ap-item-name">${esc(a.name)}</span>
-        ${isSelected ? CHECK_SVG : (!a.available ? '<span class="ap-item-tag">未安装</span>' : '')}
-      </button>`;
-  }).join('') || '<div class="empty-line" style="padding:18px 8px;">无匹配智能体</div>';
+  for (const a of sourceAgents) {
+    const models = Array.isArray(a.models) && a.models.length
+      ? a.models
+      : [{ id: '', label: `${a.name}（默认）` }];
+    for (const m of models) {
+      if (q) {
+        const hay = `${a.name} ${a.id} ${m.label} ${m.id}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      const isSelected = Boolean(
+        active
+        && a.id === active.id
+        && ((activeModel?.id || '') === (m.id || '')),
+      );
+      rows.push({ agent: a, model: m, isSelected });
+    }
+  }
+
+  const loadingTarget = !q && state.agentModelsLoading.has(state.agentProviderFilter);
+  const rowsHtml = rows.map(({ agent: a, model: m, isSelected }) => `
+    <button class="ap-item ${isSelected ? 'active' : ''}" data-pick-agent="${esc(a.id)}" data-pick-model="${esc(m.id)}" type="button" ${a.available ? '' : 'disabled'}>
+      <span class="ap-item-name" title="${esc(m.id || a.name)}">${esc(m.label)}</span>
+      ${isSelected ? CHECK_SVG : (!a.available ? '<span class="ap-item-tag">未安装</span>' : (q ? `<span class="ap-item-tag">${esc(a.name)}</span>` : ''))}
+    </button>`).join('');
+
+  list.innerHTML = (rowsHtml || '<div class="empty-line" style="padding:18px 8px;">无匹配模型</div>')
+    + (loadingTarget ? '<div class="ap-loading-note">正在拉取最新模型列表…</div>' : '');
 
   list.querySelectorAll('[data-pick-agent]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      state.selectedAgentId = btn.dataset.pickAgent;
+      const agentId = btn.dataset.pickAgent;
+      const modelId = btn.dataset.pickModel || '';
+      state.selectedAgentId = agentId;
+      state.selectedModelByAgent[agentId] = modelId;
       try { localStorage.setItem('cde.agentId', state.selectedAgentId); } catch { /* ignore */ }
+      saveSelectedModels();
       closeAgentPopover();
       renderAgentUi();
     });
@@ -577,7 +632,10 @@ function renderAgentUi() {
   }
 
   if ($('agentPickerLabel')) {
-    $('agentPickerLabel').textContent = active ? active.name : '未检测到智能体';
+    const activeModel = getActiveModel(active);
+    $('agentPickerLabel').textContent = active
+      ? (activeModel?.label || active.name)
+      : '未检测到智能体';
   }
   if (dot) {
     dot.classList.toggle('ok', Boolean(active));
@@ -600,7 +658,35 @@ function renderAgentUi() {
   updateStatusBar();
 }
 
-async function loadAgents() {
+const agentModelsSeq = new Map();
+
+async function loadAgentModels(agentId, { refresh = false } = {}) {
+  const initial = state.agents.find((a) => a.id === agentId && a.available);
+  if (!initial || !initial.supportsLiveModels) return;
+  if (!refresh && state.agentModelsLoading.has(agentId)) return;
+  const seq = (agentModelsSeq.get(agentId) || 0) + 1;
+  agentModelsSeq.set(agentId, seq);
+  state.agentModelsLoading.add(agentId);
+  if (!$('agentPopover')?.hidden) renderAgentPopover();
+  try {
+    const resp = await fetch(`/api/agents/${encodeURIComponent(agentId)}/models${refresh ? '?refresh=1' : ''}`);
+    if (resp.ok && agentModelsSeq.get(agentId) === seq) {
+      const data = await resp.json();
+      const current = state.agents.find((a) => a.id === agentId);
+      if (current && Array.isArray(data.models) && data.models.length) {
+        current.models = data.models;
+        current.modelsLive = Boolean(data.live);
+      }
+    }
+  } catch { /* keep fallback models */ } finally {
+    if (agentModelsSeq.get(agentId) === seq) {
+      state.agentModelsLoading.delete(agentId);
+      renderAgentUi();
+    }
+  }
+}
+
+async function loadAgents({ refreshModels = false } = {}) {
   try {
     const resp = await fetch('/api/agents');
     if (!resp.ok) return;
@@ -613,6 +699,15 @@ async function loadAgents() {
     state.agents = [];
   }
   renderAgentUi();
+  const tasks = [];
+  for (const a of state.agents) {
+    if (a.available && a.supportsLiveModels && (refreshModels || !a.modelsLive)) {
+      tasks.push(loadAgentModels(a.id, { refresh: refreshModels }));
+    }
+  }
+  if (refreshModels && tasks.length) {
+    await Promise.allSettled(tasks);
+  }
 }
 
 async function runAgentChat(promptText) {
@@ -621,9 +716,11 @@ async function runAgentChat(promptText) {
 
   const active = getActiveAgent();
   if (!active) {
-    showToast('未检测到本机 CLI Agent，请先安装 Claude / Codex / Gemini / OpenCode');
+    showToast('未检测到本机 CLI Agent，请先安装 Antigravity / Claude / Codex / Gemini / OpenCode');
     return;
   }
+  const activeModel = getActiveModel(active);
+  const headLabel = activeModel && activeModel.id ? `${active.name} · ${activeModel.label}` : active.name;
 
   const box = $('aiMessages');
   // Clear initial welcome banner once user starts chatting
@@ -636,7 +733,7 @@ async function runAgentChat(promptText) {
 
   const a = document.createElement('div');
   a.className = 'ai-msg';
-  a.innerHTML = `<div class="ai-msg-head">${esc(active.name)}</div><div class="ai-msg-body">思考中…</div>`;
+  a.innerHTML = `<div class="ai-msg-head">${esc(headLabel)}</div><div class="ai-msg-body">思考中…</div>`;
   box.appendChild(a);
   box.scrollTop = box.scrollHeight;
 
@@ -677,6 +774,7 @@ async function runAgentChat(promptText) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         agentId: active.id,
+        model: activeModel?.id || '',
         prompt: finalPrompt,
         title: $('titleInput').value || state.activeTitle || '',
         content: $('editor').value || '',
@@ -3031,9 +3129,9 @@ function bindEvents() {
     if (!e.target.closest('#aiForm')) closeComposerMenu();
   });
   const refreshAgents = async () => {
-    await loadAgents();
+    await loadAgents({ refreshModels: true });
     const active = getActiveAgent();
-    showToast(active ? `已检测到 ${active.name}` : '未检测到本机 CLI 智能体');
+    showToast(active ? `已刷新 ${active.name} 与模型列表` : '未检测到本机 CLI 智能体');
   };
   $('btnRefreshAgents')?.addEventListener('click', (e) => { e.stopPropagation(); refreshAgents(); });
   $('btnRefreshAgentsPage')?.addEventListener('click', refreshAgents);

@@ -201,17 +201,17 @@
                           <span class="apt-name" id="agentPickerLabel">检测中…</span>
                           <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                         </button>
-                        <!-- Orca-style Agent Picker Popover -->
-                        <div class="agent-popover" id="agentPopover" role="dialog" aria-label="选择智能体" hidden>
+                        <!-- Orca-style Agent & Model Picker Popover -->
+                        <div class="agent-popover" id="agentPopover" role="dialog" aria-label="选择模型与智能体" hidden>
                           <div class="ap-search-row">
                             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                            <input id="agentPickerSearch" type="search" placeholder="搜索所有智能体…" autocomplete="off" />
-                            <button class="tb-icon" id="btnRefreshAgents" type="button" title="重新检测本机智能体" aria-label="重新检测">
+                            <input id="agentPickerSearch" type="search" placeholder="搜索所有模型和智能体…" autocomplete="off" />
+                            <button class="tb-icon" id="btnRefreshAgents" type="button" title="刷新模型与本机智能体" aria-label="刷新模型">
                               <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
                             </button>
                           </div>
                           <div class="ap-body">
-                            <div class="ap-rail" id="agentProviderRail" role="tablist" aria-label="智能体分类"></div>
+                            <div class="ap-rail" id="agentProviderRail" role="tablist" aria-label="智能体引擎"></div>
                             <div class="ap-list" id="agentPickerList"></div>
                           </div>
                         </div>
@@ -294,7 +294,7 @@
           <h1>Agent 配置</h1>
           <button class="tb-btn" id="btnRefreshAgentsPage" type="button">重新检测本机 CLI</button>
         </header>
-        <p class="agents-sub">CDE 采用零配置模式，直接复用本机已登录的 CLI 智能体，无需填写 API Key。在写作界面底部可随时切换智能体与介入强度。</p>
+        <p class="agents-sub">CDE 采用零配置模式，直接复用本机已登录的智能体与模型（Antigravity / Claude / Codex / Gemini / OpenCode），无需填写 API Key。在写作界面底部可随时切换引擎与具体模型。</p>
         <div class="ledger" id="agentsConfigList"></div>
       </section>
 

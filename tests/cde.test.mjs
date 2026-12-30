@@ -56,11 +56,15 @@ import {
 } from '../public/cose-bridge.js';
 import {
   AGENT_CATALOG,
+  buildAgentSpawnArgs,
   buildCreatorPrompt,
   classifyAgentError,
   discoverLocalAgents,
   findExecutable,
+  listAgentModels,
+  parseAgentModelsOutput,
   quoteWinCmdArg,
+  sanitizeModelId,
   spawnLocalAgent,
   stripAnsi,
 } from '../agent-runner.mjs';
@@ -1404,6 +1408,34 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
     const authErr = classifyAgentError(AGENT_CATALOG.find((a) => a.id === 'gemini'), 'status: 401 Unauthorized', 1);
     assert.equal(authErr.authRequired, true);
     assert.equal(authErr.loginCmd, 'gemini');
+
+    // Model ID sanitization & per-engine arg building
+    assert.equal(sanitizeModelId('gemini-helium-medium'), 'gemini-helium-medium');
+    assert.equal(sanitizeModelId('opencode/deepseek-v4.1-flash-free'), 'opencode/deepseek-v4.1-flash-free');
+    assert.equal(sanitizeModelId('--evil-flag'), '');
+    assert.equal(sanitizeModelId('bad model;whoami'), '');
+
+    const agySpec = AGENT_CATALOG.find((a) => a.id === 'agy');
+    const codexSpec = AGENT_CATALOG.find((a) => a.id === 'codex');
+    const geminiSpec = AGENT_CATALOG.find((a) => a.id === 'gemini');
+    assert.ok(agySpec, 'Antigravity (agy) must be in AGENT_CATALOG');
+    assert.deepEqual(buildAgentSpawnArgs(agySpec, 'gemini-helium-medium'), ['-p', '--output-format', 'text', '--model', 'gemini-helium-medium']);
+    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-5.4'), ['exec', '-m', 'gpt-5.4', '-']);
+    assert.deepEqual(buildAgentSpawnArgs(geminiSpec, 'gemini-2.5-pro'), ['-m', 'gemini-2.5-pro', '-p', '']);
+    assert.deepEqual(buildAgentSpawnArgs(agySpec, '--bad'), ['-p', '--output-format', 'text']);
+    const unknownModels = await listAgentModels('unknown');
+    assert.ok(unknownModels.error, 'unknown agentId must return error');
+
+    const parsedAgy = parseAgentModelsOutput('agy', 'Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-helium-medium\tGemini Helium (Medium)\n');
+    assert.deepEqual(parsedAgy, [
+      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+      { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+    ]);
+    const parsedOc = parseAgentModelsOutput('opencode', 'opencode/big-pickle\nopencode/deepseek-v4.1-flash-free\ninvalid line\n');
+    assert.deepEqual(parsedOc, [
+      { id: 'opencode/big-pickle', label: 'big-pickle' },
+      { id: 'opencode/deepseek-v4.1-flash-free', label: 'deepseek-v4.1-flash-free' },
+    ]);
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
   }
