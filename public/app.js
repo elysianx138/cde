@@ -3,7 +3,7 @@ import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
 import { assetUrl, parseMarkdownAst } from './publish.js';
 
-const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'agents', 'profile'];
+const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'agents', 'browser', 'profile'];
 const HEAT_COLORS = ['#eff2f5', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
 const IMG_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>';
 
@@ -63,6 +63,7 @@ const state = {
   agentProviderFilter: 'all',
   agentStreaming: false,
   agentAbortCtrl: null,
+  browser: { tabs: [{ id: 'web-1', title: '新标签', url: '', loading: false, canGoBack: false, canGoForward: false }], activeTabId: 'web-1' },
   protocols: [],
   c7s: null,
   previewOpen: false,
@@ -728,7 +729,173 @@ function switchView(view) {
   if (view === 'review') renderReview();
   if (view === 'plugins') renderPlugins();
   if (view === 'agents') renderAgentsConfigView();
+  if (view === 'browser') renderBrowserView();
   if (view === 'profile') renderProfile();
+  syncBrowserViewportBounds();
+}
+
+function isAnyModalOpen() {
+  return !$('updateMask').hidden
+    || !$('publishMask').hidden
+    || !$('folderModalMask').hidden
+    || !$('newArticleMask').hidden
+    || !$('paletteMask').hidden;
+}
+
+function syncBrowserViewportBounds() {
+  if (!isDesktopMode() || !desktopBridge?.browserSetBounds) return;
+  const activeTab = state.browser.tabs.find((t) => t.id === state.browser.activeTabId);
+  const shouldShow = state.view === 'browser' && !isAnyModalOpen() && Boolean(activeTab?.url);
+  if (!shouldShow) {
+    desktopBridge.browserSetBounds({ visible: false }).catch(() => {});
+    return;
+  }
+  const vp = $('browserViewport');
+  if (!vp) return;
+  const r = vp.getBoundingClientRect();
+  desktopBridge.browserSetBounds({
+    visible: true,
+    x: Math.round(r.left),
+    y: Math.round(r.top),
+    width: Math.round(r.width),
+    height: Math.round(r.height),
+  }).catch(() => {});
+}
+
+function renderBrowserView() {
+  const tabsEl = $('browserTabs');
+  const gridEl = $('browserLaunchGrid');
+  const lpEl = $('browserLaunchpad');
+  const urlInput = $('browserUrlInput');
+  const noteEl = $('browserSessionNote');
+  if (!tabsEl || !gridEl) return;
+
+  const tabs = state.browser.tabs.length
+    ? state.browser.tabs
+    : [{ id: 'web-1', title: '新标签', url: '', loading: false, canGoBack: false, canGoForward: false }];
+  const activeTab = tabs.find((t) => t.id === state.browser.activeTabId) || tabs[0];
+
+  tabsEl.innerHTML = tabs.map((t) => `
+    <div class="br-tab ${t.id === activeTab.id ? 'active' : ''}" data-br-tab="${esc(t.id)}" role="tab" tabindex="0">
+      <span class="br-tab-title" title="${esc(t.url || t.title)}">${esc(t.loading ? '加载中…' : (t.title || '新标签'))}</span>
+      <button class="br-tab-close" data-br-close="${esc(t.id)}" type="button" aria-label="关闭标签">×</button>
+    </div>`).join('');
+
+  tabsEl.querySelectorAll('[data-br-tab]').forEach((el) => {
+    const activate = () => {
+      if (isDesktopMode() && desktopBridge.browserActivateTab) {
+        desktopBridge.browserActivateTab(el.dataset.brTab).then(applyBrowserSnapshot).catch(() => {});
+      }
+    };
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('[data-br-close]')) return;
+      activate();
+    });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        activate();
+      }
+    });
+  });
+  tabsEl.querySelectorAll('[data-br-close]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isDesktopMode() && desktopBridge.browserCloseTab) {
+        desktopBridge.browserCloseTab(btn.dataset.brClose).then(applyBrowserSnapshot).catch(() => {});
+      }
+    });
+  });
+
+  if (urlInput && document.activeElement !== urlInput) {
+    urlInput.value = activeTab?.url || '';
+  }
+  if ($('btnBrowserBack')) $('btnBrowserBack').disabled = !activeTab?.canGoBack;
+  if ($('btnBrowserFwd')) $('btnBrowserFwd').disabled = !activeTab?.canGoForward;
+  if (lpEl) lpEl.hidden = Boolean(isDesktopMode() && activeTab?.url);
+  if (noteEl) {
+    noteEl.textContent = isDesktopMode()
+      ? '共享桌面发布登录态 · 发文后可在此直接微调封面与发布'
+      : '浏览器预览模式点击将在新标签页打开；CDE 桌面版原生内置显示';
+  }
+
+  const platforms = state.protocols.filter((p) => p.desktop?.publishUrl);
+  gridEl.innerHTML = platforms.map((p) => {
+    let host = '';
+    try { host = new URL(p.desktop.publishUrl).hostname; } catch { host = ''; }
+    return `
+      <button class="br-lp-card" data-br-open="${esc(p.desktop.publishUrl)}" type="button">
+        <span class="br-lp-name">${esc(p.name)}</span>
+        <span class="br-lp-host">${esc(host)}</span>
+      </button>`;
+  }).join('') || '<div class="empty-line">正在加载平台列表…</div>';
+
+  gridEl.querySelectorAll('[data-br-open]').forEach((btn) => {
+    btn.addEventListener('click', () => navigateBrowser(btn.dataset.brOpen));
+  });
+
+  syncBrowserViewportBounds();
+}
+
+function applyBrowserSnapshot(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.tabs)) return;
+  state.browser = {
+    tabs: snapshot.tabs,
+    activeTabId: snapshot.activeTabId || snapshot.tabs[0]?.id || null,
+  };
+  if (state.view === 'browser') renderBrowserView();
+  else syncBrowserViewportBounds();
+}
+
+let browserErrTimer = null;
+function flashBrowserUrlError(msg) {
+  const wrap = document.querySelector('#view-browser .br-url-wrap');
+  const input = $('browserUrlInput');
+  if (wrap) {
+    wrap.classList.add('err');
+    wrap.title = msg;
+    clearTimeout(browserErrTimer);
+    browserErrTimer = setTimeout(() => {
+      wrap.classList.remove('err');
+      wrap.title = '';
+    }, 2400);
+  }
+  if (input) input.setAttribute('aria-invalid', 'true');
+  showToast(msg);
+}
+
+async function navigateBrowser(rawInput) {
+  const input = String(rawInput ?? '').trim();
+  const urlInput = $('browserUrlInput');
+  if (urlInput) urlInput.removeAttribute('aria-invalid');
+  if (isDesktopMode() && desktopBridge?.browserNavigate) {
+    try {
+      const res = await desktopBridge.browserNavigate(input);
+      if (res?.ok === false) {
+        flashBrowserUrlError(res.error || '无法打开该地址');
+        return;
+      }
+      if (res?.state) applyBrowserSnapshot(res.state);
+    } catch {
+      flashBrowserUrlError('浏览器导航失败');
+    }
+    return;
+  }
+  if (!input) return;
+  let candidate = '';
+  if (/^https?:\/\//i.test(input)) {
+    candidate = input;
+  } else if (!/\s/.test(input) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(input)) {
+    candidate = `https://${input}`;
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(input)) {
+    flashBrowserUrlError('仅支持打开公网 HTTP/HTTPS 网址');
+    return;
+  } else {
+    candidate = `https://www.bing.com/search?q=${encodeURIComponent(input)}`;
+  }
+  const safe = safeExternalUrl(candidate);
+  if (!safe) { flashBrowserUrlError('仅支持打开公网 HTTP/HTTPS 网址'); return; }
+  window.open(safe, '_blank', 'noopener,noreferrer');
 }
 
 function saveCollapsedFolders() {
@@ -1294,6 +1461,7 @@ async function loadProtocols() {
   renderPreviewControls();
   renderPreview();
   if (state.publish.open) renderPublishModal();
+  if (state.view === 'browser') renderBrowserView();
 }
 
 async function loadC7s() {
@@ -1443,6 +1611,7 @@ function scheduleSave() {
 
 function closeNewArticleModal() {
   $('newArticleMask').hidden = true;
+  syncBrowserViewportBounds();
 }
 
 function createArticle(folder = '') {
@@ -1454,6 +1623,7 @@ function createArticle(folder = '') {
   closeFolderModal();
   $('newArticleFolderHint').textContent = targetFolder ? `位置：${targetFolder}/` : '位置：根目录';
   $('newArticleMask').hidden = false;
+  syncBrowserViewportBounds();
   $('newArticleInput').value = '';
   $('newArticleInput').focus();
 }
@@ -1490,6 +1660,7 @@ async function submitNewArticle(e) {
 
 function closeFolderModal() {
   if ($('folderModalMask')) $('folderModalMask').hidden = true;
+  syncBrowserViewportBounds();
 }
 
 function openFolderModal({ mode = 'create', parent = '', targetPath = '' } = {}) {
@@ -1511,6 +1682,7 @@ function openFolderModal({ mode = 'create', parent = '', targetPath = '' } = {})
     hint.textContent = parent ? `新建于：${parent}/` : '新建文件夹';
   }
   $('folderModalMask').hidden = false;
+  syncBrowserViewportBounds();
   input.focus();
   input.select();
 }
@@ -1678,7 +1850,8 @@ function buildCommands() {
     { label: '切换到：复盘 (c7s)', grp: '视图', key: '4', run: () => switchView('review') },
     { label: '切换到：插件', grp: '视图', key: '5', run: () => switchView('plugins') },
     { label: '切换到：Agent 配置', grp: '视图', key: '6', run: () => switchView('agents') },
-    { label: '切换到：我的', grp: '视图', key: '7', run: () => switchView('profile') },
+    { label: '切换到：内置浏览器', grp: '视图', key: '7', run: () => switchView('browser') },
+    { label: '切换到：我的', grp: '视图', key: '8', run: () => switchView('profile') },
     { label: '新建稿件', grp: '操作', key: '', run: () => createArticle('') },
     { label: '新建文件夹', grp: '操作', key: '', run: () => openFolderModal({ mode: 'create', parent: '' }) },
     { label: '保存当前稿件', grp: '操作', key: 'Ctrl S', run: saveArticle },
@@ -1726,13 +1899,17 @@ function openPalette() {
   closePublishModal();
   closeUpdateModal();
   $('paletteMask').hidden = false;
+  syncBrowserViewportBounds();
   $('paletteInput').value = '';
   state.paletteIdx = 0;
   renderPalette();
   $('paletteInput').focus();
 }
 
-function closePalette() { $('paletteMask').hidden = true; }
+function closePalette() {
+  $('paletteMask').hidden = true;
+  syncBrowserViewportBounds();
+}
 
 /* Multi-Platform Publish Modal (Desktop Native Engine + Browser COSE Extension) */
 function getPublishProtocols() {
@@ -2136,6 +2313,7 @@ async function openPublishModal() {
   recomputePublishDiagnostics();
 
   $('publishMask').hidden = false;
+  syncBrowserViewportBounds();
   renderPublishModal();
   $('btnClosePublish')?.focus();
   await refreshPublishEngine();
@@ -2150,6 +2328,7 @@ function closePublishModal() {
   state.publish.checkingLogins = false;
   state.publish.open = false;
   $('publishMask').hidden = true;
+  syncBrowserViewportBounds();
   if (wasOpen && state.publish.returnFocusEl?.isConnected) {
     state.publish.returnFocusEl.focus();
   }
@@ -2467,6 +2646,7 @@ async function openUpdateModal({ check = false } = {}) {
   closePublishModal();
   state.update.open = true;
   $('updateMask').hidden = false;
+  syncBrowserViewportBounds();
   if (!state.update.info && desktopBridge.getUpdateState) {
     try { state.update.info = await desktopBridge.getUpdateState(); } catch { /* ignore */ }
   }
@@ -2484,6 +2664,7 @@ function closeUpdateModal() {
   if (!state.update.open) return;
   state.update.open = false;
   $('updateMask').hidden = true;
+  syncBrowserViewportBounds();
   if (state.update.returnFocusEl?.isConnected) {
     state.update.returnFocusEl.focus();
   }
@@ -2528,6 +2709,11 @@ if (isDesktopMode() && desktopBridge.onUpdateState) {
   desktopBridge.onUpdateState(handleDesktopUpdateState);
   desktopBridge.onOpenUpdateModal?.(() => openUpdateModal({ check: false }));
   desktopBridge.getUpdateState?.().then(handleDesktopUpdateState).catch(() => {});
+}
+
+if (isDesktopMode() && desktopBridge.onBrowserUpdate) {
+  desktopBridge.onBrowserUpdate(applyBrowserSnapshot);
+  desktopBridge.browserGetState?.().then(applyBrowserSnapshot).catch(() => {});
 }
 
 function isUploadableRasterFile(file) {
@@ -2764,6 +2950,26 @@ function bindEvents() {
   $('btnReloadRadar').addEventListener('click', loadPlugins);
   $('btnRefreshReview').addEventListener('click', loadC7s);
   $('btnRefreshPlugins').addEventListener('click', loadPlugins);
+
+  $('btnBrowserNewTab')?.addEventListener('click', () => {
+    if (isDesktopMode() && desktopBridge.browserNewTab) {
+      desktopBridge.browserNewTab('').then(applyBrowserSnapshot).catch(() => {});
+    } else {
+      navigateBrowser('');
+    }
+  });
+  $('btnBrowserBack')?.addEventListener('click', () => desktopBridge?.browserNavAction?.('back'));
+  $('btnBrowserFwd')?.addEventListener('click', () => desktopBridge?.browserNavAction?.('forward'));
+  $('btnBrowserReload')?.addEventListener('click', () => desktopBridge?.browserNavAction?.('reload'));
+  $('btnBrowserHome')?.addEventListener('click', () => navigateBrowser(''));
+  $('browserNavForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    navigateBrowser($('browserUrlInput')?.value || '');
+  });
+  if (typeof ResizeObserver !== 'undefined' && $('browserViewport')) {
+    new ResizeObserver(() => syncBrowserViewportBounds()).observe($('browserViewport'));
+  }
+  window.addEventListener('resize', syncBrowserViewportBounds);
 
   $('mdScroll').addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {

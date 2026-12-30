@@ -27,6 +27,8 @@
     "files": [
       "main.mjs",
       "preload.cjs",
+      "browser.mjs",
+      "browser-core.mjs",
       "publisher.mjs",
       "publisher-core.mjs",
       "splash.mjs",

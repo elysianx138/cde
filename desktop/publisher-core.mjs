@@ -242,11 +242,12 @@ export function splitMarkdownIntoSegments(markdown) {
 }
 
 export function isLoopbackHostname(hostname) {
-  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!h) return false;
   if (h === 'localhost' || h.endsWith('.localhost')) return true;
-  if (h === '::1' || h === '0.0.0.0' || h === '0:0:0:0:0:0:0:1') return true;
+  if (h === '::1' || h === '::' || h === '0.0.0.0' || h === '0:0:0:0:0:0:0:1' || h === '0:0:0:0:0:0:0:0') return true;
   if (/^127(?:\.\d{1,3}){3}$/.test(h)) return true;
+  if (/^::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0)$/.test(h)) return true;
   return false;
 }
 

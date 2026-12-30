@@ -5,6 +5,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createEmbeddedBrowser } from './browser.mjs';
 import { createDesktopPublisher } from './publisher.mjs';
 import { buildErrorRecoveryDataUrl, buildSplashDataUrl, loadMascotDataUri } from './splash.mjs';
 import { createDesktopUpdater } from './updater.mjs';
@@ -52,6 +53,15 @@ const updater = createDesktopUpdater({
   onStateChange(snapshot) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('cde:update:state', snapshot);
+    }
+  },
+});
+
+const embeddedBrowser = createEmbeddedBrowser({
+  getMainWindow: () => mainWindow,
+  onStateChange(snapshot) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('cde:browser:update', snapshot);
     }
   },
 });
@@ -320,6 +330,7 @@ async function chooseWorkspace() {
     if (seq !== switchSeq || res.canceled || !res.filePaths.length) return;
     const next = res.filePaths[0];
     if (mainWindow && !mainWindow.isDestroyed()) {
+      embeddedBrowser.setBounds({ visible: false });
       mainWindow.loadURL(getSplashUrl('正在切换工作区…')).catch(() => {});
     }
     const url = await startKernel(next, () => seq === switchSeq);
@@ -496,6 +507,41 @@ function registerPublishIpc() {
     if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
     return updater.cancelDownload();
   });
+
+  ipcMain.handle('cde:browser:state', async (event) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return embeddedBrowser.getState();
+  });
+
+  ipcMain.handle('cde:browser:new-tab', async (event, url) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return embeddedBrowser.newTab(typeof url === 'string' ? url : '');
+  });
+
+  ipcMain.handle('cde:browser:activate-tab', async (event, tabId) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return embeddedBrowser.activateTab(String(tabId || ''));
+  });
+
+  ipcMain.handle('cde:browser:close-tab', async (event, tabId) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return embeddedBrowser.closeTab(String(tabId || ''));
+  });
+
+  ipcMain.handle('cde:browser:navigate', async (event, input) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return embeddedBrowser.navigate(String(input ?? ''));
+  });
+
+  ipcMain.handle('cde:browser:nav-action', async (event, action) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return embeddedBrowser.navAction(String(action || ''));
+  });
+
+  ipcMain.handle('cde:browser:bounds', async (event, payload) => {
+    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    return embeddedBrowser.setBounds(payload);
+  });
 }
 
 function createWindow(initialUrl = null) {
@@ -596,6 +642,7 @@ function createWindow(initialUrl = null) {
     }
 
     const retryUrl = kernelPort ? `http://127.0.0.1:${kernelPort}/` : '';
+    embeddedBrowser.setBounds({ visible: false });
     win.loadURL(getRecoveryUrl({
       title: '本地工作区加载失败',
       detail: `${errorDescription || '无法连接到本地内核'} (code ${errorCode})。请点击下方重试，或重启 CDE。`,
@@ -610,6 +657,7 @@ function createWindow(initialUrl = null) {
       retryTimer = null;
     }
     const retryUrl = kernelPort ? `http://127.0.0.1:${kernelPort}/` : '';
+    embeddedBrowser.setBounds({ visible: false });
     win.loadURL(getRecoveryUrl({
       title: '页面渲染进程意外中断',
       detail: `原因：${details?.reason || 'unknown'}。你的本地稿件已安全保留，点击下方即可恢复。`,
@@ -623,6 +671,7 @@ function createWindow(initialUrl = null) {
       retryTimer = null;
     }
     publisher.cancelPublish();
+    embeddedBrowser.detachAll();
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -689,6 +738,7 @@ if (!gotLock) {
       startupUpdateTimer = null;
     }
     updater.destroy();
+    embeddedBrowser.destroy();
     publisher.closeAll();
     stopKernel();
   });

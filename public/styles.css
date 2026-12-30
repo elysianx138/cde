@@ -1216,6 +1216,183 @@ body.resizing * {
   text-align: center;
 }
 
+/* Embedded Lightweight Browser View (Orca-style) */
+.view.browser-view.active {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface);
+}
+.br-tabs-bar {
+  height: 34px;
+  padding: 0 8px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--line-soft);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.br-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow-x: auto;
+}
+.br-tab {
+  height: 26px;
+  max-width: 190px;
+  min-width: 90px;
+  padding: 0 6px 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t3);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.br-tab:hover { background: rgba(0, 0, 0, 0.04); color: var(--t1); }
+.br-tab.active {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--t1);
+  font-weight: 500;
+}
+.br-tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.br-tab-close {
+  border: none;
+  background: transparent;
+  color: var(--t4);
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.br-tab-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--t1); }
+
+.br-nav-bar {
+  height: 38px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.br-nav-bar .tb-icon:disabled { opacity: 0.35; cursor: default; }
+.br-url-wrap {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 99px;
+  background: var(--surface-alt);
+  border: 1px solid var(--line-soft);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--t3);
+  margin: 0 4px;
+}
+.br-url-wrap:focus-within {
+  border-color: rgba(0, 113, 227, 0.45);
+  background: var(--surface);
+}
+.br-url-wrap.err {
+  border-color: rgba(217, 48, 37, 0.65);
+  background: rgba(217, 48, 37, 0.04);
+}
+.br-url-wrap svg { width: 13px; height: 13px; flex-shrink: 0; }
+.br-url-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 12.5px;
+  color: var(--t1);
+}
+
+.br-viewport {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow-y: auto;
+  background: var(--surface);
+}
+.br-launchpad {
+  max-width: 680px;
+  margin: 48px auto;
+  padding: 0 24px 40px;
+}
+.br-launchpad[hidden] { display: none; }
+.br-lp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.br-lp-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.br-lp-sub {
+  font-size: 11.5px;
+  color: var(--t3);
+}
+.br-lp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.br-lp-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-alt);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s, border-color 0.1s;
+}
+.br-lp-card:hover {
+  background: var(--surface);
+  border-color: rgba(0, 113, 227, 0.35);
+}
+.br-lp-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.br-lp-host {
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--t3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* SECONDARY VIEWS — Swiss Hairline Grid, High Data-Ink Ratio */
 .cal-view, .review-view, .plugins-view, .profile-view, .embed-view {
   padding: 20px 28px 36px;
