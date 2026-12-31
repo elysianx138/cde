@@ -9,6 +9,7 @@ import { HighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/lang
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { GFM } from '@lezer/markdown';
 import { tags } from '@lezer/highlight';
+import { highlightCode, renderSafeMarkdown } from './oss-kit.js';
 
 const IMG_PLACEHOLDER_RE = /^【此处插入图片：([^】]+)】$/;
 const MD_IMG_LINE_RE = /^!\[([^\]]*)\]\(([^)]+)\)$/;
@@ -106,6 +107,152 @@ class ImagePreviewWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+class TableWidget extends WidgetType {
+  constructor(html, from) {
+    super();
+    this.html = html;
+    this.from = from;
+  }
+  eq(other) {
+    return other.html === this.html && other.from === this.from;
+  }
+  toDOM(view) {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-lp-table-wrap';
+    wrap.innerHTML = this.html;
+
+    wrap.addEventListener('mousedown', (e) => {
+      if (e.target.closest('a')) return;
+      e.preventDefault();
+      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, this.from) } });
+      view.focus();
+    });
+    return wrap;
+  }
+  ignoreEvent(event) {
+    return Boolean(event.target && event.target.closest && event.target.closest('a'));
+  }
+}
+
+function parseFencedCode(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const openLine = lines[0] || '';
+  const fenceMatch = openLine.match(/^\s*(`{3,}|~{3,})(.*)$/);
+  const fenceChar = fenceMatch ? fenceMatch[1][0] : '`';
+  const fenceLen = fenceMatch ? fenceMatch[1].length : 3;
+  const info = fenceMatch ? fenceMatch[2].trim() : '';
+  const firstToken = info.split(/\s+/)[0] || '';
+  const lang = firstToken.includes('=') ? '' : firstToken;
+  const titleMatch = info.match(/title="([^"]+)"|title='([^']+)'/);
+  const title = titleMatch ? (titleMatch[1] || titleMatch[2] || '') : '';
+
+  const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+  const hasClose = lines.length > 1 && closeRe.test(lines[lines.length - 1]);
+  const bodyLines = lines.slice(1, hasClose ? -1 : undefined);
+  return {
+    lang,
+    title,
+    code: bodyLines.join('\n'),
+    firstLineLen: openLine.length,
+  };
+}
+
+class CodeBlockWidget extends WidgetType {
+  constructor(rawText, from) {
+    super();
+    this.rawText = rawText;
+    this.from = from;
+  }
+  eq(other) {
+    return other.rawText === this.rawText && other.from === this.from;
+  }
+  toDOM(view) {
+    const { lang, title, code, firstLineLen } = parseFencedCode(this.rawText);
+    const { html, language } = highlightCode(code, lang);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-lp-codewidget';
+
+    const head = document.createElement('div');
+    head.className = 'cm-lp-codehead';
+    const label = document.createElement('span');
+    label.className = 'cm-lp-codelabel';
+    const displayLang = lang || language || 'code';
+    label.textContent = title ? `${displayLang} · ${title}` : displayLang;
+    head.appendChild(label);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'cm-lp-codecopy';
+    copyBtn.textContent = '复制';
+    copyBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    copyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      navigator.clipboard?.writeText(code).then(() => {
+        copyBtn.textContent = '已复制';
+        setTimeout(() => { copyBtn.textContent = '复制'; }, 1400);
+      }).catch(() => {});
+    });
+    head.appendChild(copyBtn);
+    wrap.appendChild(head);
+
+    const pre = document.createElement('pre');
+    pre.className = 'cm-lp-codepre';
+    const codeEl = document.createElement('code');
+    codeEl.className = 'hljs';
+    codeEl.innerHTML = html;
+    pre.appendChild(codeEl);
+    wrap.appendChild(pre);
+
+    wrap.addEventListener('mousedown', (e) => {
+      if (e.target.closest('.cm-lp-codecopy')) return;
+      e.preventDefault();
+      const editPos = Math.min(view.state.doc.length, this.from + this.rawText.length, this.from + firstLineLen + 1);
+      view.dispatch({ selection: { anchor: editPos } });
+      view.focus();
+    });
+    return wrap;
+  }
+  ignoreEvent(event) {
+    return Boolean(event.target && event.target.closest && event.target.closest('.cm-lp-codecopy'));
+  }
+}
+
+class TaskCheckboxWidget extends WidgetType {
+  constructor(checked) {
+    super();
+    this.checked = checked;
+  }
+  eq(other) {
+    return other.checked === this.checked;
+  }
+  toDOM(view) {
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'cm-lp-task';
+    cb.checked = this.checked;
+    cb.setAttribute('aria-label', this.checked ? '已完成' : '待办');
+    cb.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const pos = view.posAtDOM(cb);
+      if (pos < 0 || pos + 3 > view.state.doc.length) return;
+      const cur = view.state.doc.sliceString(pos, pos + 3);
+      if (!/^\[[ xX]\]$/.test(cur)) return;
+      const next = cur[1] === ' ' ? '[x]' : '[ ]';
+      view.dispatch({
+        changes: { from: pos, to: pos + 3, insert: next },
+      });
+    });
+    return cb;
+  }
+  ignoreEvent() { return true; }
+}
+
 /* Asset context StateField + block-level Image Widget StateField */
 const assetContextField = StateField.define({
   create() {
@@ -169,6 +316,72 @@ const imageWidgetField = StateField.define({
   update(decos, tr) {
     if (tr.docChanged) {
       return buildImageDecorations(tr.state, true);
+    }
+    return decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/* Block-level WYSIWYG Widgets for GFM Tables & Fenced Code Blocks */
+function buildBlockLiveDecos(state) {
+  const builder = new RangeSetBuilder();
+  const doc = state.doc;
+  const items = [];
+
+  syntaxTree(state).iterate({
+    enter(node) {
+      if (node.name === 'Table' || node.name === 'FencedCode') {
+        if (node.from !== doc.lineAt(node.from).from || selectionTouchesRange(state, node.from, node.to)) {
+          return false;
+        }
+        const rawText = doc.sliceString(node.from, node.to);
+        if (node.name === 'Table') {
+          const tableHtml = renderSafeMarkdown(rawText);
+          if (tableHtml.includes('<table')) {
+            items.push({
+              from: node.from,
+              to: node.to,
+              deco: Decoration.replace({
+                widget: new TableWidget(tableHtml, node.from),
+                block: true,
+              }),
+            });
+          }
+        } else {
+          items.push({
+            from: node.from,
+            to: node.to,
+            deco: Decoration.replace({
+              widget: new CodeBlockWidget(rawText, node.from),
+              block: true,
+            }),
+          });
+        }
+        return false;
+      }
+      return undefined;
+    },
+  });
+
+  items.sort((a, b) => a.from - b.from || a.to - b.to);
+  let lastTo = -1;
+  for (const it of items) {
+    if (it.from < lastTo) continue;
+    lastTo = it.to;
+    try {
+      builder.add(it.from, it.to, it.deco);
+    } catch { /* skip conflicting range */ }
+  }
+  return builder.finish();
+}
+
+const blockLiveWidgetField = StateField.define({
+  create(state) {
+    return buildBlockLiveDecos(state);
+  },
+  update(decos, tr) {
+    if (tr.docChanged || tr.selection || syntaxTree(tr.state) !== syntaxTree(tr.startState)) {
+      return buildBlockLiveDecos(tr.state);
     }
     return decos;
   },
@@ -364,6 +577,18 @@ function buildLivePreviewDecos(view) {
           const line = doc.lineAt(node.from);
           if (!selectionTouchesLine(state, line)) {
             pushDeco(node.from, node.to, Decoration.replace({ widget: new HrWidget() }));
+          }
+          return;
+        }
+
+        // 10. TaskMarker (- [ ] / - [x])
+        if (name === 'TaskMarker') {
+          if (!selectionTouchesRange(state, node.from, node.to)) {
+            const txt = doc.sliceString(node.from, node.to);
+            const checked = /\[x\]/i.test(txt);
+            pushDeco(node.from, node.to, Decoration.replace({
+              widget: new TaskCheckboxWidget(checked),
+            }));
           }
         }
       },
@@ -657,6 +882,112 @@ const cdeTheme = EditorView.theme({
     fontSize: '12px',
     color: '#86868b',
   },
+  '.cm-lp-table-wrap': {
+    margin: '10px 0 14px',
+    overflowX: 'auto',
+    borderRadius: '7px',
+    border: '1px solid rgba(0, 0, 0, 0.09)',
+    cursor: 'pointer',
+  },
+  '.cm-lp-table-wrap table': {
+    width: '100%',
+    borderCollapse: 'collapse',
+    fontSize: '13.5px',
+    lineHeight: '1.6',
+  },
+  '.cm-lp-table-wrap th': {
+    backgroundColor: '#f8f8fa',
+    fontWeight: '600',
+    color: '#1d1d1f',
+    padding: '8px 12px',
+    borderBottom: '1px solid rgba(0, 0, 0, 0.09)',
+    borderRight: '1px solid rgba(0, 0, 0, 0.06)',
+  },
+  '.cm-lp-table-wrap td': {
+    padding: '7px 12px',
+    color: '#2c2c2e',
+    borderBottom: '1px solid rgba(0, 0, 0, 0.06)',
+    borderRight: '1px solid rgba(0, 0, 0, 0.06)',
+  },
+  '.cm-lp-table-wrap tr:last-child td': {
+    borderBottom: 'none',
+  },
+  '.cm-lp-table-wrap th:last-child, .cm-lp-table-wrap td:last-child': {
+    borderRight: 'none',
+  },
+  '.cm-lp-table-wrap tbody tr:hover': {
+    backgroundColor: 'rgba(0, 0, 0, 0.018)',
+  },
+  '.cm-lp-table-wrap code': {
+    fontFamily: 'var(--mono)',
+    fontSize: '0.88em',
+    padding: '1px 5px',
+    borderRadius: '4px',
+    backgroundColor: '#f5f5f7',
+    color: '#0071e3',
+  },
+  '.cm-lp-table-wrap a': {
+    color: '#0071e3',
+    borderBottom: '1px solid rgba(0, 113, 227, 0.35)',
+  },
+  '.cm-lp-codewidget': {
+    margin: '10px 0 14px',
+    borderRadius: '8px',
+    border: '1px solid rgba(0, 0, 0, 0.07)',
+    backgroundColor: '#f6f6f8',
+    overflow: 'hidden',
+    cursor: 'text',
+  },
+  '.cm-lp-codehead': {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '5px 12px',
+    borderBottom: '1px solid rgba(0, 0, 0, 0.05)',
+    backgroundColor: 'rgba(0, 0, 0, 0.02)',
+  },
+  '.cm-lp-codelabel': {
+    fontFamily: 'var(--mono)',
+    fontSize: '11px',
+    color: '#86868b',
+    userSelect: 'none',
+  },
+  '.cm-lp-codecopy': {
+    border: 'none',
+    borderRadius: '4px',
+    backgroundColor: 'transparent',
+    color: '#86868b',
+    fontSize: '11px',
+    padding: '1px 6px',
+    cursor: 'pointer',
+  },
+  '.cm-lp-codecopy:hover': {
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
+    color: '#1d1d1f',
+  },
+  '.cm-lp-codepre': {
+    margin: '0',
+    padding: '12px 14px',
+    overflowX: 'auto',
+    fontFamily: 'var(--mono)',
+    fontSize: '13px',
+    lineHeight: '1.65',
+    color: '#1d1d1f',
+    whiteSpace: 'pre',
+  },
+  '.cm-lp-codepre code': {
+    fontFamily: 'inherit',
+    backgroundColor: 'transparent',
+    padding: '0',
+  },
+  '.cm-lp-task': {
+    width: '14px',
+    height: '14px',
+    margin: '0 6px 0 0',
+    verticalAlign: '-2px',
+    accentColor: '#0071e3',
+    cursor: 'pointer',
+  },
 });
 
 /**
@@ -673,7 +1004,7 @@ export function createCodeMirrorEditor(container, {
   let suppressChange = false;
   let currentCtx = { slug: null, manifest: null, assetBaseUrl: null };
 
-  const modeExtensions = (isLive) => (isLive ? [livePreviewPlugin, imageWidgetField] : [sourceHighlight]);
+  const modeExtensions = (isLive) => (isLive ? [livePreviewPlugin, imageWidgetField, blockLiveWidgetField] : [sourceHighlight]);
 
   const imageDropPasteHandler = EditorView.domEventHandlers({
     paste(event, view) {
