@@ -11,6 +11,7 @@ import { load as yamlLoad, dump as yamlDump, JSON_SCHEMA } from 'js-yaml';
 import { Marked } from 'marked';
 import hljs from 'highlight.js/lib/core';
 import { diffLines } from 'diff';
+export { diffLines };
 
 import javascript from 'highlight.js/lib/languages/javascript';
 import typescript from 'highlight.js/lib/languages/typescript';

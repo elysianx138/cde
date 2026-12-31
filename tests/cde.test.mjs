@@ -59,6 +59,7 @@ import {
   buildAgentSpawnArgs,
   buildCreatorPrompt,
   classifyAgentError,
+  createAgentStreamParser,
   discoverLocalAgents,
   findExecutable,
   listAgentModels,
@@ -66,6 +67,7 @@ import {
   quoteWinCmdArg,
   readLocalConfiguredModels,
   sanitizeModelId,
+  sanitizeSessionId,
   spawnLocalAgent,
   stripAnsi,
 } from '../agent-runner.mjs';
@@ -263,7 +265,7 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
 
   const port = await getFreePort();
   const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
-    env: { ...process.env, CDE_PORT: String(port), CDE_HOST: '127.0.0.1', CDE_WORKSPACE: vaultRoot },
+    env: { ...process.env, USERPROFILE: tmpRoot, HOME: tmpRoot, CDE_PORT: String(port), CDE_HOST: '127.0.0.1', CDE_WORKSPACE: vaultRoot },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let childStderr = '';
@@ -363,6 +365,34 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.equal(readDemo.status, 'archived');
     assert.equal(readDemo.publishedCount, 2);
     assert.ok(!readDemo.content.startsWith('---'), 'GET article content must return clean prose body without raw YAML header');
+
+    const stale = await rawRequest(port, 'PUT', '/api/articles/demo.md', { baseContent: 'earlier', content: 'proposal' });
+    assert.equal(stale.status, 409);
+    assert.equal(JSON.parse((await rawGet(port, '/api/articles/demo.md')).body).article.content, readDemo.content);
+    assert.equal((await rawRequest(port, 'PUT', '/api/articles/missing.md', { baseContent: '', content: 'proposal' })).status, 409);
+    assert.equal(fs.existsSync(path.join(vaultRoot, 'missing.md')), false);
+
+    const chatId = 'ab123456-1234-4567-8901-000000000000';
+    const chat = { id: chatId, turns: [{ ask: '讨论选题', reply: '继续' }] };
+    assert.equal((await rawRequest(port, 'PUT', '/api/chats/' + chatId, chat)).status, 200);
+    assert.deepEqual(JSON.parse((await rawGet(port, '/api/chats')).body)[chatId], chat);
+    assert.equal(fs.existsSync(path.join(vaultRoot, '.cde')), false);
+    assert.equal((await rawRequest(port, 'DELETE', '/api/chats/' + chatId)).status, 200);
+    assert.equal(JSON.parse((await rawGet(port, '/api/chats')).body)[chatId], undefined);
+    assert.equal((await rawGet(port, '/mascot/idle.png')).headers['content-type'], 'image/png');
+    const prefs = { enabled: false, text: '少用破折号' };
+    assert.equal((await rawRequest(port, 'PUT', '/api/chats/memory', prefs)).status, 200);
+    assert.deepEqual(JSON.parse((await rawGet(port, '/api/chats')).body).memory, prefs);
+    const upload = name => fetch(`http://127.0.0.1:${port}/api/chat-files?name=${name}`, {
+      method: 'POST', headers: { 'X-CDE-Attachment': '1' }, body: 'reference only',
+    });
+    assert.equal((await upload('fake.png')).status, 415);
+    assert.equal((await upload('script.html')).status, 415);
+    const { id } = await (await upload('notes.md')).json();
+    assert.equal((await rawGet(port, '/api/chat-files/' + id)).body, 'reference only');
+    assert.equal((await rawGet(port, '/api/chat-files/memory.json')).status, 404);
+    assert.equal((await rawRequest(port, 'POST', '/api/agent/chat', { prompt: 'x', agentId: 'codex', files: ['../demo.md'] })).status, 404);
+    assert.equal((await rawRequest(port, 'POST', '/api/agent/steer', { threadId: 'missing', text: 'x' })).status, 409);
 
     // Local CLI agent discovery endpoint
     const agentsResp = await rawGet(port, '/api/agents');
@@ -1465,6 +1495,10 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
       stylePreview: '克制清晰',
     });
     assert.ok(fullPrompt.includes('测试标题') && fullPrompt.includes('正文内容') && fullPrompt.includes('克制清晰') && fullPrompt.includes('润色第一段'));
+    const resumed = buildCreatorPrompt({ prompt: '继续', memory: '少用形容词', isResumed: true, articlePath: '/test/demo.md', articleContent: '刚保存的正文' });
+    assert.match(resumed, /少用形容词/);
+    assert.match(resumed, /刚保存的正文/);
+    assert.match(resumed, /<cde-draft>/);
 
     const authErr = classifyAgentError(AGENT_CATALOG.find((a) => a.id === 'gemini'), 'status: 401 Unauthorized', 1);
     assert.equal(authErr.authRequired, true);
@@ -1480,10 +1514,48 @@ test('agent-runner.mjs discovers local CLI agents safely without shell injection
     const codexSpec = AGENT_CATALOG.find((a) => a.id === 'codex');
     const geminiSpec = AGENT_CATALOG.find((a) => a.id === 'gemini');
     assert.ok(agySpec, 'Antigravity (agy) must be in AGENT_CATALOG');
-    assert.deepEqual(buildAgentSpawnArgs(agySpec, 'gemini-helium-medium', '', 'hello'), ['--output-format', 'text', '--mode', 'accept-edits', '--model', 'gemini-helium-medium', '--print', 'hello']);
-    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-6.3-astra', 'high'), ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=high', '-']);
+    assert.deepEqual(buildAgentSpawnArgs(agySpec, 'gemini-helium-medium', '', 'hello'), ['--output-format', 'stream-json', '--mode', 'accept-edits', '--model', 'gemini-helium-medium', '--print', 'hello']);
+    assert.deepEqual(buildAgentSpawnArgs(agySpec, 'gemini-helium-medium', '', 'hi', 'conv-12345678'), ['--output-format', 'stream-json', '--mode', 'accept-edits', '--resume', 'conv-12345678', '--model', 'gemini-helium-medium', '--print', 'hi']);
+    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-6.3-astra', 'high'), ['exec', '--skip-git-repo-check', '--ignore-user-config', '--json', '-s', 'workspace-write', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=high', '-']);
+    assert.deepEqual(buildAgentSpawnArgs(codexSpec, 'gpt-6.3-astra', 'low', '', 'thread-12345678'), ['exec', 'resume', 'thread-12345678', '--skip-git-repo-check', '--ignore-user-config', '--json', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort=low', '-']);
     assert.deepEqual(buildAgentSpawnArgs(geminiSpec, 'gemini-2.5-pro'), ['-m', 'gemini-2.5-pro', '-y', '-p', '']);
-    assert.deepEqual(buildAgentSpawnArgs(agySpec, '--bad'), ['--output-format', 'text', '--mode', 'accept-edits']);
+    assert.deepEqual(buildAgentSpawnArgs(agySpec, '--bad'), ['--output-format', 'stream-json', '--mode', 'accept-edits']);
+    assert.equal(sanitizeSessionId('abc-12345678'), 'abc-12345678');
+    assert.equal(sanitizeSessionId('--inject'), '');
+    assert.equal(sanitizeSessionId('short'), '');
+
+    // Native stream-json parser normalizes agy, codex, and claude events cleanly
+    const agyEvents = [];
+    const agyParser = createAgentStreamParser('agy', (ev, data) => agyEvents.push([ev, data]));
+    agyParser.push('{"event":"init","conversation_id":"conv-abcdef12"}\n{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"你好"}}\n');
+    agyParser.flush();
+    assert.deepEqual(agyEvents, [
+      ['session', { sessionId: 'conv-abcdef12' }],
+      ['chunk', { text: '你好' }],
+    ]);
+
+    const codexEvents = [];
+    const codexParser = createAgentStreamParser('codex', (ev, data) => codexEvents.push([ev, data]));
+    // Split a JSON line across two chunks to verify line buffering
+    codexParser.push('{"type":"thread.started","thread_id":"thr-12345678"}\n{"type":"item.updated","item":{"id":"r1","type":"rea');
+    codexParser.push('soning","text":"先分析"}}\n{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"完成"}}\n');
+    codexParser.flush();
+    assert.deepEqual(codexEvents, [
+      ['session', { sessionId: 'thr-12345678' }],
+      ['thinking', { text: '先分析' }],
+      ['chunk', { text: '完成' }],
+    ]);
+
+    const claudeEvents = [];
+    const claudeParser = createAgentStreamParser('claude', (ev, data) => claudeEvents.push([ev, data]));
+    claudeParser.push('{"type":"stream_event","session_id":"cl-12345678","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"想一想"}}}\n');
+    claudeParser.push('{"type":"stream_event","session_id":"cl-12345678","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"好"}}}\n');
+    claudeParser.flush();
+    assert.deepEqual(claudeEvents, [
+      ['session', { sessionId: 'cl-12345678' }],
+      ['thinking', { text: '想一想' }],
+      ['chunk', { text: '好' }],
+    ]);
     const unknownModels = await listAgentModels('unknown');
     assert.ok(unknownModels.error, 'unknown agentId must return error');
 

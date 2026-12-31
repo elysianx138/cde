@@ -9,13 +9,15 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 
 export const AGENT_CATALOG = Object.freeze([
   {
     id: 'agy',
     name: 'Antigravity',
     cmd: 'agy',
-    args: ['--output-format', 'text', '--mode', 'accept-edits'],
+    args: ['--output-format', 'stream-json', '--mode', 'accept-edits'],
+    streamFormat: 'agy-json',
     promptFlag: '--print',
     modelFlag: '--model',
     listModelsArgs: ['models'],
@@ -27,7 +29,8 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'claude',
     name: 'Claude Code',
     cmd: 'claude',
-    args: ['-p', '--output-format', 'text', '--permission-mode', 'acceptEdits'],
+    args: ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'acceptEdits'],
+    streamFormat: 'claude-json',
     modelFlag: '--model',
     effortFlag: '--effort',
     loginHint: 'claude',
@@ -42,7 +45,8 @@ export const AGENT_CATALOG = Object.freeze([
     id: 'codex',
     name: 'Codex CLI',
     cmd: 'codex',
-    args: ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-'],
+    args: ['exec', '--skip-git-repo-check', '--ignore-user-config', '--json', '-s', 'workspace-write', '-'],
+    streamFormat: 'codex-json',
     modelFlag: '-m',
     loginHint: 'codex login',
     installHint: 'npm i -g @openai/codex',
@@ -192,13 +196,27 @@ export function sanitizeModelId(raw) {
   return s;
 }
 
-export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawPrompt = '') {
+export function sanitizeSessionId(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.startsWith('-')) return '';
+  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(s)) return '';
+  return s;
+}
+
+export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawPrompt = '', rawSessionId = '') {
   const base = Array.isArray(spec?.args) ? [...spec.args] : [];
   const model = sanitizeModelId(rawModel);
   const effort = sanitizeEffort(rawEffort);
+  const sessionId = sanitizeSessionId(rawSessionId);
 
   if (spec?.id === 'codex') {
-    // `codex exec --skip-git-repo-check -s workspace-write -m <model> -c model_reasoning_effort=<effort> -`
+    if (sessionId) {
+      const resumeArgs = ['exec', 'resume', sessionId, '--skip-git-repo-check', '--ignore-user-config', '--json'];
+      if (model && spec.modelFlag) resumeArgs.push(spec.modelFlag, model);
+      if (effort) resumeArgs.push('-c', `model_reasoning_effort=${effort}`);
+      resumeArgs.push('-');
+      return resumeArgs;
+    }
     const extra = [];
     if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
     if (effort) extra.push('-c', `model_reasoning_effort=${effort}`);
@@ -217,6 +235,7 @@ export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawProm
 
   if (spec?.id === 'claude') {
     const extra = [];
+    if (sessionId) extra.push('--resume', sessionId);
     if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
     if (effort && spec.effortFlag) extra.push(spec.effortFlag, effort);
     return [...base, ...extra];
@@ -224,6 +243,7 @@ export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawProm
 
   if (spec?.id === 'agy') {
     const extra = [];
+    if (sessionId) extra.push('--resume', sessionId);
     if (model && spec.modelFlag) extra.push(spec.modelFlag, model);
     if (effort && !/-(low|medium|high|xhigh|max)$/i.test(model)) {
       extra.push('--effort', effort);
@@ -231,7 +251,8 @@ export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawProm
     if (spec.promptFlag) {
       // agy.exe requires --print <prompt> directly in argv (native executable, no shell);
       // clamp to stay safely below Windows 32KB CreateProcessW limit.
-      const p = String(rawPrompt || '').trim().slice(0, 12_000);
+      const raw = String(rawPrompt || '').trim();
+      const p = raw.length > 28000 ? raw.slice(0, 14000) + '\n…请读取完整稿件…\n' + raw.slice(-14000) : raw;
       if (p) extra.push(spec.promptFlag, p);
     }
     return [...base, ...extra];
@@ -241,6 +262,237 @@ export function buildAgentSpawnArgs(spec, rawModel = '', rawEffort = '', rawProm
     return [...base, spec.modelFlag, model];
   }
   return base;
+}
+
+const TOOL_STEP_LABELS = {
+  read_file: '读取文件',
+  view_file: '读取文件',
+  Read: '读取文件',
+  edit_file: '编辑稿件',
+  write_file: '写入稿件',
+  multi_replace_file_content: '编辑稿件',
+  Edit: '编辑稿件',
+  Write: '写入稿件',
+  file_change: '修改稿件',
+  search_web: '联网检索',
+  WebSearch: '联网检索',
+  web_search: '联网检索',
+  read_url_content: '读取网页',
+  WebFetch: '读取网页',
+  generate_image: '生成配图',
+  grep_search: '查找资料',
+  find_by_name: '查找文件',
+  list_dir: '查看目录',
+};
+
+function formatStepLabel(toolName, detail = '') {
+  if (!Object.hasOwn(TOOL_STEP_LABELS, toolName)) return '处理任务';
+  const base = TOOL_STEP_LABELS[toolName];
+  const cleanDetail = String(detail || '').trim().replace(/\s+/g, ' ').slice(0, 48);
+  return cleanDetail ? `${base} · ${cleanDetail}` : base;
+}
+
+/**
+ * Normalize native CLI JSONL / stream-json output into structured CDE SSE events:
+ * - session:  { sessionId }
+ * - thinking: { text }
+ * - step:     { id, label, state: 'active' | 'done' }
+ * - chunk:    { text }
+ * - error:    { message }
+ */
+export function createAgentStreamParser(agentId, emit) {
+  const spec = AGENT_CATALOG.find((a) => a.id === agentId);
+  const format = spec?.streamFormat || 'text';
+  let lineBuf = '';
+  let emittedAnyChunk = false;
+  let emittedSessionId = '';
+  const seenItemText = new Map();
+  const emitSessionOnce = (sid) => {
+    const clean = String(sid || '').trim();
+    if (clean && clean !== emittedSessionId) {
+      emittedSessionId = clean;
+      emit('session', { sessionId: clean });
+    }
+  };
+
+  const handleAgyEvent = (ev) => {
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.event === 'init' && ev.conversation_id) {
+      emitSessionOnce(ev.conversation_id);
+      return;
+    }
+    if (ev.event === 'step_update' && ev.step_update) {
+      const su = ev.step_update;
+      if (su.conversation_id) emitSessionOnce(su.conversation_id);
+      const stepType = String(su.step_type || '');
+      const state = String(su.state || '').toUpperCase() === 'DONE' ? 'done' : 'active';
+      if (stepType === 'user_input') return;
+      if (stepType === 'agent_response') {
+        const thought = su.thinking_delta || su.thought_delta || su.reasoning_delta || '';
+        if (thought) emit('thinking', { text: String(thought) });
+        if (su.text_delta) {
+          emittedAnyChunk = true;
+          emit('chunk', { text: String(su.text_delta) });
+        }
+        return;
+      }
+      if (stepType === 'thinking' || stepType === 'thought' || stepType === 'reasoning') {
+        const thought = su.thinking_delta || su.text_delta || su.thought || '';
+        if (thought) emit('thinking', { text: String(thought) });
+        return;
+      }
+      if (stepType) {
+        const id = `agy-${su.step_index ?? stepType}`;
+        const detail = su.tool_name || su.path || su.file_path || '';
+        emit('step', { id, label: formatStepLabel(su.tool_name || stepType, detail && detail !== su.tool_name ? path.basename(String(detail)) : ''), state });
+      }
+      return;
+    }
+    if (ev.event === 'result' && ev.result) {
+      const r = ev.result;
+      if (r.conversation_id) emitSessionOnce(r.conversation_id);
+      if (r.status && r.status !== 'SUCCESS') {
+        emit('error', { message: r.error || r.message || `Antigravity 执行失败 (${r.status})` });
+      } else if (!emittedAnyChunk && typeof r.response === 'string' && r.response) {
+        emittedAnyChunk = true;
+        emit('chunk', { text: r.response });
+      }
+    }
+  };
+
+  const handleCodexEvent = (ev) => {
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.type === 'thread.started' && ev.thread_id) {
+      emitSessionOnce(ev.thread_id);
+      return;
+    }
+    if (ev.type === 'error' && ev.message) {
+      emit('error', { message: String(ev.message) });
+      return;
+    }
+    if (ev.type === 'turn.failed' && ev.error?.message) {
+      emit('error', { message: String(ev.error.message) });
+      return;
+    }
+    if ((ev.type === 'item.started' || ev.type === 'item.updated' || ev.type === 'item.completed') && ev.item) {
+      const item = ev.item;
+      const id = String(item.id || item.type || 'item');
+      const isDone = ev.type === 'item.completed' || item.status === 'completed';
+      if (item.type === 'reasoning') {
+        const full = String(item.text || '');
+        const prev = seenItemText.get(`r:${id}`) || '';
+        if (full.length > prev.length) {
+          seenItemText.set(`r:${id}`, full);
+          emit('thinking', { text: full.slice(prev.length) });
+        }
+        return;
+      }
+      if (item.type === 'agent_message') {
+        const full = String(item.text || '');
+        const prev = seenItemText.get(`m:${id}`) || '';
+        if (full.length > prev.length) {
+          seenItemText.set(`m:${id}`, full);
+          emittedAnyChunk = true;
+          emit('chunk', { text: full.slice(prev.length) });
+        }
+        return;
+      }
+      if (item.type === 'file_change') {
+        const firstPath = Array.isArray(item.changes) && item.changes[0]?.path ? path.basename(String(item.changes[0].path)) : '';
+        emit('step', { id: `cx-${id}`, label: formatStepLabel('file_change', firstPath), state: isDone ? 'done' : 'active' });
+        return;
+      }
+      if (item.type === 'command_execution' || item.type === 'web_search' || item.type === 'mcp_tool_call') {
+        const detail = item.query || item.tool || (item.command ? String(item.command).slice(0, 36) : '');
+        emit('step', { id: `cx-${id}`, label: formatStepLabel(item.type, detail), state: isDone ? 'done' : 'active' });
+      }
+    }
+  };
+
+  const handleClaudeEvent = (ev) => {
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.session_id) emitSessionOnce(ev.session_id);
+    if (ev.type === 'stream_event' && ev.event) {
+      const inner = ev.event;
+      if (inner.type === 'content_block_delta' && inner.delta) {
+        if (inner.delta.type === 'thinking_delta' && inner.delta.thinking) {
+          emit('thinking', { text: String(inner.delta.thinking) });
+        } else if (inner.delta.type === 'text_delta' && inner.delta.text) {
+          emittedAnyChunk = true;
+          emit('chunk', { text: String(inner.delta.text) });
+        }
+      } else if (inner.type === 'content_block_start' && inner.content_block?.type === 'tool_use') {
+        const tb = inner.content_block;
+        emit('step', { id: `cl-${tb.id || inner.index}`, label: formatStepLabel(tb.name), state: 'active' });
+      }
+      return;
+    }
+    if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
+      for (const blk of ev.message.content) {
+        if (blk?.type === 'tool_use') {
+          const fp = blk.input?.file_path || blk.input?.path || '';
+          emit('step', { id: `cl-${blk.id || blk.name}`, label: formatStepLabel(blk.name, fp ? path.basename(String(fp)) : ''), state: 'done' });
+        } else if (!emittedAnyChunk && blk?.type === 'text' && blk.text) {
+          emittedAnyChunk = true;
+          emit('chunk', { text: String(blk.text) });
+        }
+      }
+      return;
+    }
+    if (ev.type === 'result') {
+      if (ev.is_error) {
+        emit('error', { message: String(ev.result || 'Claude Code 执行失败') });
+      } else if (!emittedAnyChunk && typeof ev.result === 'string' && ev.result) {
+        emittedAnyChunk = true;
+        emit('chunk', { text: ev.result });
+      }
+    }
+  };
+
+  const processLine = (rawLine) => {
+    const line = stripAnsi(rawLine).trim();
+    if (!line) return;
+    if (!line.startsWith('{')) {
+      emittedAnyChunk = true;
+      emit('chunk', { text: `${line}\n` });
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (format === 'agy-json') handleAgyEvent(parsed);
+    else if (format === 'codex-json') handleCodexEvent(parsed);
+    else if (format === 'claude-json') handleClaudeEvent(parsed);
+  };
+
+  return {
+    push(chunk) {
+      if (format === 'text') {
+        const text = stripAnsi(chunk);
+        if (text) {
+          emittedAnyChunk = true;
+          emit('chunk', { text });
+        }
+        return;
+      }
+      lineBuf += String(chunk || '');
+      let nlIdx;
+      while ((nlIdx = lineBuf.indexOf('\n')) !== -1) {
+        const line = lineBuf.slice(0, nlIdx);
+        lineBuf = lineBuf.slice(nlIdx + 1);
+        processLine(line);
+      }
+    },
+    flush() {
+      if (format !== 'text' && lineBuf.trim()) {
+        processLine(lineBuf);
+        lineBuf = '';
+      }
+    },
+  };
 }
 
 export function parseAgentModelsOutput(agentId, stdoutText) {
@@ -551,27 +803,22 @@ export function buildCreatorPrompt({
   articleDir = '',
   stylePreview = '',
   history = [],
+  isResumed = false,
+  memory = '',
 }) {
-  const userAsk = String(prompt || '').trim();
-  const title = String(articleTitle || '').trim();
-  const body = String(articleContent || '').slice(0, 24000);
-  const style = String(stylePreview || '').trim().slice(0, 2000);
-
   const sections = [
-    '你是 CDE（创作者开发环境）里的原生写作 Agent。你可以自由使用本机原生能力（包括直接读写当前稿件文件、联网搜索资料、生成并保存配图等）。',
-    '规则：1）保持创作者原有语气，不编造事实，直接高效执行，不要寒暄废话；2）如果创作者要求修改、润色、扩写、重写或插入配图，请直接编辑下方指定的本地稿件文件（务必保留文件顶部的 YAML Frontmatter `---` 元信息块），并在回复中简述改动；3）若生成图片，请保存到稿件所在目录并用相对路径 `./文件名.png` 插入正文；4）如果只是讨论、提问或起标题，直接回复文字即可，不要改动文件。',
-  ];
-
-  if (articlePath) {
-    sections.push(`【当前稿件本地路径】\n文件：${articlePath}${articleDir ? `\n目录：${articleDir}` : ''}`);
+    '你是 CDE 的写作搭档。直接回答，不编造事实。讨论和提问只需要简短回复。使用 Markdown，不输出 HTML 样式或执行命令。',
+    articlePath && '【当前稿件】' + articlePath + '\n你可以直接在编辑器中改稿，创作者逐处确认后生效。用一句话简述改动，然后在独立的 <cde-draft> 与 </cde-draft> 两行之间输出修改后的完整 Markdown 正文（无 YAML、无外围代码围栏）。这是编辑器的改稿操作，禁止绕过审阅直接写磁盘。保留未要求更改的段落，避免解释内部协议或文件权限。',
+    articleDir && '配图请使用相对地址 ./assets/。',
+    stylePreview && '【专栏风格规范】' + String(stylePreview).slice(0, 2000),
+    memory && '【工作区创作偏好】' + String(memory).slice(0, 4000),
+  ].filter(Boolean);
+  const body = String(articleContent || '');
+  if (articleTitle || body) {
+    sections.push('【当前稿件快照】' + (articleTitle || '') + '\n' +
+      (body.length > 48000 && articlePath ? '请先完整读取上述稿件。' : body));
   }
-  if (style) {
-    sections.push(`【专栏风格规范】\n${style}`);
-  }
-  if (title || body) {
-    sections.push(`【当前稿件快照】\n标题：${title || '未命名稿件'}\n\n${body}`);
-  }
-  if (Array.isArray(history) && history.length) {
+  if (!isResumed && Array.isArray(history) && history.length) {
     const recent = history
       .slice(-8)
       .map((m) => {
@@ -584,7 +831,7 @@ export function buildCreatorPrompt({
       sections.push(`【本轮对话历史】\n${recent.join('\n\n')}`);
     }
   }
-  sections.push(`【创作者指令】\n${userAsk}`);
+  sections.push(`【创作者指令】\n${String(prompt || '').trim()}`);
 
   return sections.join('\n\n---\n\n') + '\n';
 }
@@ -622,6 +869,7 @@ export function spawnLocalAgent({
   model = '',
   effort = '',
   prompt,
+  sessionId = '',
   cwd,
   env = process.env,
   platform = process.platform,
@@ -638,9 +886,15 @@ export function spawnLocalAgent({
     throw new Error(`Invalid executable path for ${spec.name}`);
   }
 
-  const finalArgs = buildAgentSpawnArgs(spec, model, effort, prompt);
+  const finalArgs = buildAgentSpawnArgs(spec, model, effort, prompt, sessionId);
+  const child = spawnCli(execPath, finalArgs, { cwd, env, platform, promptFlag: spec.promptFlag });
+  child.stdin?.end(String(prompt || ''), 'utf8');
+  return { child, agent: spec, model: sanitizeModelId(model) };
+}
+
+function spawnCli(execPath, finalArgs, { cwd, env, platform, promptFlag }) {
   const isWinBatch = platform === 'win32' && /\.(cmd|bat)$/i.test(execPath);
-  const usesArgvPrompt = Boolean(spec.promptFlag && !isWinBatch);
+  const usesArgvPrompt = Boolean(promptFlag && !isWinBatch);
   let child;
   if (isWinBatch) {
     const quotedArgs = finalArgs.map(quoteWinCmdArg).join(' ');
@@ -661,10 +915,128 @@ export function spawnLocalAgent({
     });
   }
 
-  if (child.stdin) {
-    child.stdin.on('error', () => { /* ignore EPIPE if CLI exits early */ });
-    child.stdin.end(String(prompt || ''), 'utf8');
-  }
+  child.stdin?.on('error', () => { /* CLI closed its input */ });
+  return child;
+}
 
-  return { child, agent: spec, model: sanitizeModelId(model) };
+// One stdio process serves Codex chat and quota reads. Each notification belongs to one thread.
+let codexConnection;
+const activeTurns = new Map();
+
+function connectCodex() {
+  if (codexConnection) return codexConnection;
+  const exe = findExecutable('codex');
+  if (!exe || /["\r\n]/.test(exe)) throw new Error('未检测到 Codex');
+  const child = spawnCli(exe, ['app-server'], { cwd: os.homedir(), env: process.env, platform: process.platform });
+  child.stderr.resume();
+  const pending = new Map();
+  let next = 0;
+  const send = msg => child.stdin.write(JSON.stringify(msg) + '\n');
+  const call = (method, params) => new Promise((resolve, reject) => {
+    const id = ++next;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error('Codex 连接超时'));
+    }, 15000);
+    pending.set(id, (value, err) => {
+      clearTimeout(timer);
+      if (err) reject(new Error(err.message));
+      else resolve(value);
+    });
+    send({ id, method, params });
+  });
+  const ready = call('initialize', { clientInfo: { name: 'cde', version: '1' } })
+    .then(() => { send({ method: 'initialized' }); return call; })
+    .catch(err => { killProcessTree(child); throw err; });
+  codexConnection = ready;
+  const close = () => {
+    if (codexConnection !== ready) return;
+    codexConnection = null;
+    const err = new Error('Codex 连接中断，请重试');
+    for (const resolve of pending.values()) resolve(null, err);
+    for (const run of activeTurns.values()) run.end(err);
+  };
+  child.once('close', close);
+  child.once('error', close);
+  createInterface({ input: child.stdout }).on('line', line => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (msg.method && msg.id != null) {
+      send({ id: msg.id, error: { code: -32601, message: '无法自动批准此操作' } });
+    } else if (msg.method) {
+      activeTurns.get(msg.params?.threadId)?.event(msg.method, msg.params);
+    } else {
+      pending.get(msg.id)?.(msg.result, msg.error);
+      pending.delete(msg.id);
+    }
+  });
+  return ready;
+}
+
+export async function readCodexLimits() {
+  try {
+    const call = await connectCodex();
+    const { rateLimits } = await call('account/rateLimits/read', {});
+    return [rateLimits?.primary, rateLimits?.secondary]
+      .filter(w => Number.isFinite(w?.usedPercent) && w.windowDurationMins > 0)
+      .map(({ usedPercent, windowDurationMins, resetsAt }) => ({ usedPercent, windowDurationMins, resetsAt }));
+  } catch { return []; }
+}
+
+export async function steerCodex(threadId, turnId, text) {
+  const run = activeTurns.get(threadId);
+  if (!run || !turnId || run.id !== turnId) throw new Error('当前任务已结束');
+  await run.call('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] });
+}
+
+export async function runCodex({ sessionId, cwd, model, effort, prompt, images, signal }, emit) {
+  const call = await connectCodex();
+  if (signal.aborted) return;
+  const params = { cwd, model: sanitizeModelId(model) || undefined, sandbox: 'workspace-write', approvalPolicy: 'never' };
+  const { thread } = sessionId
+    ? await call('thread/resume', { ...params, threadId: sessionId })
+    : await call('thread/start', params);
+  const threadId = thread.id;
+  if (signal.aborted) return;
+  if (activeTurns.has(threadId)) throw new Error('此对话正在运行');
+  emit('session', { sessionId: threadId });
+  return new Promise((resolve, reject) => {
+    const end = err => {
+      if (activeTurns.get(threadId) !== run) return;
+      activeTurns.delete(threadId);
+      signal.removeEventListener('abort', stop);
+      if (err) reject(err);
+      else resolve();
+    };
+    const stop = () => {
+      if (run.id) call('turn/interrupt', { threadId, turnId: run.id }).catch(() => {});
+      end();
+    };
+    const run = { call, end, event(method, data) {
+      const { item, turn, tokenUsage } = data;
+      const eventTurn = turn?.id || data.turnId;
+      if (eventTurn && run.id && run.id !== eventTurn) return;
+      if (!run.id && method === 'turn/completed') return;
+      if (method === 'turn/started') {
+        run.id = turn.id;
+        emit('steer', { turnId: turn.id });
+      } else if (method === 'item/agentMessage/delta') {
+        emit('chunk', { text: data.delta });
+      } else if (method === 'item/started') {
+        if (item.type === 'reasoning') emit('thinking', {});
+        const label = { commandExecution: '处理任务', webSearch: '联网查找资料', fileChange: '修改稿件', mcpToolCall: '查阅资料', imageGeneration: '生成配图' }[item.type];
+        if (label) emit('step', { label });
+      } else if (method === 'thread/tokenUsage/updated' && tokenUsage?.modelContextWindow) {
+        emit('context', { used: tokenUsage.last.totalTokens, total: tokenUsage.modelContextWindow });
+      } else if (method === 'turn/completed') {
+        end(turn.status === 'completed' ? null : new Error(turn.error?.message || '任务已停止'));
+      }
+    }};
+    activeTurns.set(threadId, run);
+    signal.addEventListener('abort', stop, { once: true });
+    const input = [{ type: 'text', text: prompt }, ...images.map(path => ({ type: 'localImage', path }))];
+    call('turn/start', { threadId, input, effort: sanitizeEffort(effort) || undefined }).then(({ turn }) => {
+      if (signal.aborted) call('turn/interrupt', { threadId, turnId: turn.id }).catch(() => {});
+    }, end);
+  });
 }

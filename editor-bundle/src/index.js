@@ -71,6 +71,10 @@ function resolveLocalPlaceholder(lineText, ctx) {
 }
 
 /* Custom Widgets */
+class ReviewWidget extends WidgetType {
+  constructor(element) { super(); this.element = element; }
+  toDOM() { return this.element; }
+}
 class HrWidget extends WidgetType {
   toDOM() {
     const hr = document.createElement('hr');
@@ -1002,6 +1006,7 @@ export function createCodeMirrorEditor(container, {
   const modeCompartment = new Compartment();
   let liveEnabled = initialMode !== 'source';
   let suppressChange = false;
+  let originalState = null;
   let currentCtx = { slug: null, manifest: null, assetBaseUrl: null };
 
   const modeExtensions = (isLive) => (isLive ? [livePreviewPlugin, imageWidgetField, blockLiveWidgetField] : [sourceHighlight]);
@@ -1074,6 +1079,7 @@ export function createCodeMirrorEditor(container, {
 
   return {
     setValue(md, opts = {}) {
+      originalState = null;
       currentCtx = {
         slug: opts.slug ?? null,
         manifest: opts.manifest ?? null,
@@ -1086,6 +1092,30 @@ export function createCodeMirrorEditor(container, {
       } finally {
         suppressChange = false;
       }
+    },
+    // The review document has no autosave listener or undo history of its own.
+    showReview(md, changes = []) {
+      originalState ||= view.state;
+      const doc = EditorState.create({ doc: md }).doc;
+      const marks = [];
+      for (const { from, lines, element } of changes) {
+        marks.push(Decoration.widget({ widget: new ReviewWidget(element), block: true, side: -1 }).range(from));
+        const first = doc.lineAt(from).number;
+        for (let n = first; n < first + lines; n++) {
+          marks.push(Decoration.line({ class: 'cm-proposed' }).range(doc.line(n).from));
+        }
+      }
+      view.setState(EditorState.create({ doc, extensions: [
+        EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.lineWrapping,
+        EditorView.decorations.of(Decoration.set(marks, true)), cdeTheme,
+      ] }));
+    },
+    revealReview(from) {
+      view.dispatch({ effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+    },
+    closeReview() {
+      if (originalState) view.setState(originalState);
+      originalState = null;
     },
     getValue() {
       return view.state.doc.toString();
@@ -1112,6 +1142,7 @@ export function createCodeMirrorEditor(container, {
       view.dispatch({ selection: { anchor: end } });
     },
     insertText(text, pos = null) {
+      if (originalState) return;
       const insert = String(text || '');
       const rawPos = typeof pos === 'number' ? pos : view.state.selection.main.head;
       const anchor = Math.max(0, Math.min(view.state.doc.length, rawPos));

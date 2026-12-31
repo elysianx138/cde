@@ -1,11 +1,15 @@
 import { buildCosePayload, createCoseBridge, extractPlainDesc, safeExternalUrl, safePublicThumb } from './cose-bridge.js';
 import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
-import { computeLineDiff, renderSafeMarkdown } from './vendor/oss-kit.js';
+import { diffLines, renderSafeMarkdown } from './vendor/oss-kit.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
 import { parseMarkdownAst } from './publish.js';
 
 const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'agents', 'browser', 'profile'];
 const WORKSPACE_PAGES = {
+  chat: {
+    title: 'AI 对话', keywords: 'chat ai 对话',
+    icon: '<svg class="doc-tab-icon" viewBox="0 0 24 24"><path d="M3 4h18v13H9l-6 4z"/></svg>',
+  },
   browser: {
     title: '浏览器',
     keywords: 'browser web 网页 浏览器 公众号 平台',
@@ -127,12 +131,9 @@ const state = {
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch { return {}; }
   })(),
-  agentHistory: [],
   agentModelsLoading: new Set(),
   agentOpen: localStorage.getItem('cde.agentOpen') !== 'false',
   agentProviderFilter: '',
-  agentStreaming: false,
-  agentAbortCtrl: null,
   attachedRefs: [],
   composerMenu: { open: false, kind: null, items: [], idx: 0, tokenStart: -1 },
   browser: { tabs: [{ id: 'web-1', title: '新标签', url: '', loading: false, canGoBack: false, canGoForward: false }], activeTabId: 'web-1' },
@@ -142,6 +143,7 @@ const state = {
   previewPlatform: LEGACY_PLATFORM_ALIASES[initialPlatform] || initialPlatform,
   editorMode: localStorage.getItem('cde.editorMode') === 'source' ? 'source' : 'live',
   saveTimer: null,
+  savePromise: null,
   paletteItems: [],
   paletteIdx: 0,
   heatSelectedDay: null,
@@ -649,21 +651,96 @@ const SLASH_COMMANDS = [
   { cmd: '/titles', label: '起 5 个标题', prompt: '基于当前稿件的核心观点，起 5 个更有点击欲但不标题党的公众号标题，并简短说明每个标题的切入点。' },
   { cmd: '/critique', label: '检查逻辑与节奏', prompt: '帮我挑出当前稿件中逻辑跳跃、论据偏弱或节奏拖沓的地方，按条目列出具体修改建议。' },
   { cmd: '/lead', label: '写开篇与结尾', prompt: '请为当前稿件提炼一段 80 字以内的开篇导语和一段有力的结尾收束。' },
-  { cmd: '/clear', label: '清空当前会话', action: 'clear' },
+  { cmd: '/clear', label: '新建对话', action: 'clear' },
 ];
 
+let uploading = 0;
+function fileLink(ref) {
+  const url = '/api/chat-files/' + encodeURIComponent(ref.id);
+  return ref.image
+    ? `<button type="button" data-image="${url}"><img src="${url}" alt="${esc(ref.label)}"></button>`
+    : `<a href="${url}" target="_blank" rel="noopener">${esc(ref.label)}</a>`;
+}
+
+async function attachFiles(files) {
+  const refs = state.attachedRefs;
+  for (const file of Array.from(files)) {
+    if (file.size > 10 * 1024 * 1024) { showToast('单个附件不能超过 10 MB'); continue; }
+    uploading++;
+    try {
+      const res = await fetch('/api/chat-files?name=' + encodeURIComponent(file.name), {
+        method: 'POST', headers: { 'X-CDE-Attachment': '1' }, body: file,
+      });
+      if (!res.ok) throw new Error();
+      refs.push({ type: 'file', label: file.name, ...await res.json() });
+      if (refs === state.attachedRefs) renderAttachedRefs();
+    } catch { showToast('请添加 PNG、JPEG、WebP、GIF、PDF、DOCX、TXT、CSV 或 Markdown'); }
+    finally { uploading--; }
+  }
+}
+
+const chatIcons = {
+  copy: '<rect x="8" y="8" width="12" height="13" rx="3"/><path d="M15 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2"/>',
+  quote: '<path d="M4 6h6v7a6 6 0 0 1-6 6l3-6H4zM14 6h6v7a6 6 0 0 1-6 6l3-6h-3z"/>',
+  retry: '<path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/>',
+  more: '<path stroke-width="3" d="M5 12h.1M12 12h.1M19 12h.1"/>',
+  file: '<path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m5 19 5-5 3 3 4-5 4 5"/>',
+  articles: '<path d="M3 6h7l2 2h9v12H3zM3 11h18"/>',
+  up: '<path d="m6 15 6-6 6 6"/>', down: '<path d="m6 9 6 6 6-6"/>',
+  accept: '<path d="m5 12 5 5L20 6"/>', reject: '<path d="m6 6 12 12M6 18 18 6"/>',
+  acceptAll: '<path d="m2 12 5 5L17 6M12 16l2 2 8-10"/>',
+  rejectAll: '<path d="M4 4h16M7 9l10 11M7 20 17 9"/>',
+  open: '<path d="M6 18 18 6M7 6h11v11"/>',
+  undo: '<path d="M3 10h12a5 5 0 0 1 0 10h-5M9 4l-6 6 6 6"/>',
+};
+const chatIcon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${chatIcons[name]}</svg>`;
+
+function iconButton(icon, label, handler) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'chat-icon';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.innerHTML = chatIcon(icon);
+  button.onclick = handler;
+  return button;
+}
+
+function quoteBlock(text, remove) {
+  const block = document.createElement('div');
+  block.className = 'quote-block';
+  const excerpt = document.createElement('button');
+  excerpt.type = 'button';
+  excerpt.textContent = text;
+  excerpt.title = '展开或收起引用';
+  excerpt.setAttribute('aria-expanded', 'false');
+  excerpt.onclick = () => excerpt.setAttribute('aria-expanded', String(excerpt.getAttribute('aria-expanded') !== 'true'));
+  block.append(excerpt);
+  if (remove) block.append(iconButton('reject', '移除引用', remove));
+  return block;
+}
+
 function renderAttachedRefs() {
+  const quote = $('chatQuote');
+  const ref = state.attachedRefs.find(r => r.type === 'quote');
+  quote.hidden = !ref;
+  quote.replaceChildren();
+  if (ref) quote.append(quoteBlock(ref.text, () => {
+    state.attachedRefs.splice(state.attachedRefs.indexOf(ref), 1);
+    renderAttachedRefs();
+  }));
   const el = $('aiAttached');
   if (!el) return;
-  if (!state.attachedRefs.length) {
+  if (!state.attachedRefs.some(r => r.type !== 'quote')) {
     el.hidden = true;
     el.innerHTML = '';
     return;
   }
   el.hidden = false;
-  el.innerHTML = state.attachedRefs.map((ref, idx) => `
+  el.innerHTML = state.attachedRefs.map((ref, idx) => ref.type === 'quote' ? '' : `
     <span class="ai-ref-chip" title="${esc(ref.label)}">
-      <span>@${esc(ref.label)}</span>
+      ${ref.type === 'file' ? fileLink(ref) : '<span>@' + esc(ref.label) + '</span>'}
       <button type="button" data-rm-ref="${idx}" aria-label="移除引用">×</button>
     </span>`).join('');
   el.querySelectorAll('[data-rm-ref]').forEach((btn) => {
@@ -682,18 +759,24 @@ function closeComposerMenu() {
 function openComposerMenu(kind, query = '', tokenStart = -1) {
   const q = String(query || '').trim().toLowerCase();
   let items = [];
-  if (kind === 'slash') {
+  closeAgentPopover();
+  $('chatLimits').hidden = true;
+  if (kind === 'attach') {
+    items = [
+      { key: '添加图片', icon: 'image', desc: '' },
+      { key: '添加文件', icon: 'file', desc: '' },
+      { key: '引用稿件', icon: 'articles', desc: '@' },
+    ];
+  } else if (kind === 'slash') {
     items = SLASH_COMMANDS
       .filter((c) => !q || c.cmd.slice(1).includes(q) || c.label.includes(q))
       .map((c) => ({ key: c.cmd, desc: c.label, data: c }));
   } else {
     const base = [
       { key: '@当前稿件', desc: state.activeTitle || '当前编辑器内容', data: { type: 'current', id: '__current__', label: state.activeTitle || '当前稿件' } },
-      { key: '@风格规范', desc: '文章接手文档 / 专栏规范', data: { type: 'style', id: '__style__', label: '风格规范' } },
     ];
     const artItems = state.articles
       .filter((a) => a.slug !== state.activeSlug)
-      .slice(0, 12)
       .map((a) => ({ key: `@${a.title}`, desc: a.folder || '根目录', data: { type: 'article', id: a.slug, label: a.title } }));
     items = [...base, ...artItems].filter((it) => !q || it.key.toLowerCase().includes(q) || it.desc.toLowerCase().includes(q));
   }
@@ -717,7 +800,7 @@ function renderComposerMenu() {
   el.innerHTML = m.items.map((it, i) => `
     <button class="cm-item ${i === m.idx ? 'active' : ''}" data-cm-idx="${i}" type="button">
       <span class="cm-item-main">
-        <span class="cm-item-key">${esc(it.key)}</span>
+        ${it.icon ? chatIcon(it.icon) : ''}<span class="cm-item-key">${esc(it.key)}</span>
       </span>
       <span class="cm-item-desc">${esc(it.desc)}</span>
     </button>`).join('');
@@ -738,14 +821,19 @@ function pickComposerMenuItem(index) {
   const caret = input.selectionStart ?? val.length;
   const cleaned = m.tokenStart >= 0 ? (val.slice(0, m.tokenStart) + val.slice(caret)) : val;
 
+  if (m.kind === 'attach') {
+    closeComposerMenu();
+    if (index < 2) {
+      $('chatFiles').accept = index === 0 ? 'image/png,image/jpeg,image/webp,image/gif' : '.md,.txt,.pdf,.docx,.csv';
+      return $('chatFiles').click();
+    }
+    return openComposerMenu('mention', '');
+  }
+  if (item.data.type === 'current' && state.activeSlug) item.data = { ...item.data, type: 'article', id: state.activeSlug };
   if (m.kind === 'slash') {
     closeComposerMenu();
     if (item.data.action === 'clear') {
-      input.value = '';
-      $('aiMessages').innerHTML = '';
-      state.attachedRefs = [];
-      state.agentHistory = [];
-      renderAttachedRefs();
+      openChat();
       return;
     }
     input.value = cleaned.trim() ? `${item.data.prompt}\n${cleaned.trim()}` : item.data.prompt;
@@ -791,6 +879,7 @@ function renderAgentUi() {
   }
   renderAgentPopover();
   if (isViewSurfaceActive('agents')) renderAgentsConfigView();
+  refreshLimits();
 
   const box = $('aiMessages');
   if (box && box.children.length === 0 && state.agents.length > 0 && !active) {
@@ -859,281 +948,623 @@ async function loadAgents({ refreshModels = false } = {}) {
   }
 }
 
-async function runAgentChat(promptText) {
-  const prompt = String(promptText || '').trim();
-  if (!prompt) return;
+// One conversation model for both the sidebar and the workspace tab.
+const chats = new Map();
+const running = new Map();
+let currentChat = null;
+let detached = false;
+let memory = '';
+let saveQueue = Promise.resolve();
 
+function persistChat(id, value) {
+  const body = JSON.stringify(value);
+  saveQueue = saveQueue.then(async () => {
+    const res = await fetch('/api/chats/' + id, {
+      method: body ? 'PUT' : 'DELETE', headers: { 'Content-Type': 'application/json' }, body,
+    });
+    if (!res.ok) throw new Error();
+  }).catch(() => showToast('对话未能保存到本机'));
+  return saveQueue;
+}
+
+async function loadChats() {
+  try {
+    const res = await fetch('/api/chats');
+    if (!res.ok) throw new Error();
+    const records = await res.json();
+    memory = typeof records.memory === 'string' ? records.memory : records.memory?.text || '';
+    $('memoryText').value = memory;
+    $('autoMemory').checked = records.memory?.enabled !== false;
+    for (const [id, chat] of Object.entries(records)) {
+      if (id !== 'memory' && !chats.has(id)) chats.set(id, chat);
+    }
+    if (!currentChat && chats.size) showHistory(true);
+    restoreReview();
+  } catch { showToast('历史对话读取失败'); }
+}
+
+function showHistory(show) {
+  $('chatHistory').hidden = !show;
+  $('aiMessages').hidden = show;
+  $('btnChatHistory').classList.toggle('on', show);
+  if (show) {
+    $('chatSearch').value = '';
+    renderHistory();
+  }
+}
+
+function renderHistory() {
+  const q = $('chatSearch').value.trim().toLowerCase();
+  const sorted = [...chats.values()].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updated - a.updated);
+  const groups = new Map([['当前稿件', []], ['最近对话', []]]);
+  for (const c of sorted) {
+    if (q && ![c.title, c.slug, ...c.turns.flatMap(t => [t.ask, t.reply])].join(' ').toLowerCase().includes(q)) continue;
+    const group = c.slug && c.slug === state.activeSlug ? '当前稿件' : '最近对话';
+    groups.get(group).push(`
+      <div class="chat-row" data-chat="${esc(c.id)}">
+        <button data-action="open" title="${esc(c.title)}">${c.pinned ? '★ ' : ''}${esc(c.title)}</button>
+        <small>${running.has(c.id) ? '进行中' : new Date(c.updated).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</small>
+        <button data-action="more" aria-label="对话操作">•••</button>
+        <div hidden>
+          <button data-action="pin">${c.pinned ? '取消置顶' : '置顶'}</button>
+          <button data-action="rename">重命名</button>
+          <button data-action="delete">删除</button>
+        </div>
+      </div>`);
+  }
+  $('chatList').innerHTML = [...groups].map(([label, rows]) => rows.length ? '<h4>' + label + '</h4>' + rows.join('') : '').join('') ||
+    '<h4>' + (q ? '未找到相关对话' : '暂无历史对话') + '</h4>';
+}
+
+function openChat(chat = null) {
+  if (currentChat) {
+    currentChat.draft = $('aiInput').value;
+    currentChat.refs = state.attachedRefs;
+    persistChat(currentChat.id, currentChat);
+  }
+  currentChat = chat;
+  detached = false;
+  state.attachedRefs = (chat?.refs || []).filter(r => !['link', 'style'].includes(r.type));
+  renderAttachedRefs();
+  closeComposerMenu();
+  $('aiInput').value = chat?.draft || '';
+  $('aiInput').style.height = '';
+  showHistory(!chat && chats.size > 0);
+  renderQueue();
+  $('aiMessages').replaceChildren();
+  for (const turn of chat?.turns || []) appendTurn(chat, turn);
+  updateChatBar();
+  $('aiMessages').scrollTop = $('aiMessages').scrollHeight;
+  $('aiInput').focus();
+}
+
+function updateChatBar() {
+  const run = running.get(currentChat?.id);
+  $('chatTitle').textContent = currentChat?.title || 'AI';
+  const slug = currentChat ? currentChat.slug : state.isFixture ? '' : state.activeSlug;
+  $('chatContext').hidden = !slug;
+  $('chatContext').textContent = detached ? '＋ 关联当前稿件' : slug ? slug.replace(/\.md$/i, '') + (currentChat ? ' ↗' : ' ×') : '';
+  $('chatContext').title = currentChat ? '打开关联稿件' : detached ? '关联当前稿件' : '不带稿件，直接聊天';
+  const btn = $('btnAiSend');
+  btn.innerHTML = run ? STOP_SVG : SEND_SVG;
+  btn.classList.toggle('stopping', !!run);
+  btn.title = run ? '停止生成' : '发送 (Enter)';
+  btn.setAttribute('aria-label', btn.title);
+  const mascot = run?.mascot || 'idle';
+  $('chatMascot').src = '/mascot/' + mascot + '.png';
+  if (!$('chatHistory').hidden) renderHistory();
+}
+
+function appendTurn(chat, turn) {
+  const box = $('aiMessages');
+  const user = document.createElement('div');
+  user.className = 'ai-msg user';
+  const ask = document.createElement('span');
+  ask.textContent = turn.ask;
+  const quote = turn.refs?.find(r => r.type === 'quote');
+  if (quote) user.append(quoteBlock(quote.text));
+  user.append(ask);
+  for (const ref of turn.refs || []) {
+    if (ref.type === 'file') user.insertAdjacentHTML('beforeend', '<br>' + fileLink(ref));
+  }
+  const answer = document.createElement('div');
+  answer.className = 'ai-msg';
+  box.append(user, answer);
+  if (running.get(chat.id)?.turn === turn) running.get(chat.id).answer = answer;
+  renderTurn(chat, turn, answer);
+  return answer;
+}
+
+function renderTurn(chat, turn, answer) {
+  const run = running.get(chat.id);
+  const busy = run?.turn === turn;
+  const steps = turn.steps || [];
+  const expanded = answer.querySelector('details')?.open;
+  const box = $('aiMessages');
+  const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 50;
+  const duration = busy ? Math.floor((Date.now() - run.started) / 1000) : turn.seconds;
+  const status = busy ? run.status : turn.notice && !turn.reply ? '已结束' : '已完成';
+  const progress = `<span class="${busy ? 'chat-busy' : ''}">${esc(status)}</span> · <time>${duration}s</time>`;
+  answer.innerHTML = `
+    <div class="ai-msg-head">${esc(turn.model)}</div>
+    ${steps.length ? `<details class="ai-think-card" ${busy && expanded ? 'open' : ''}>
+      <summary class="ai-think-sum">${duration == null ? '工作记录' : progress} · ${steps.length} 步</summary>
+      <div class="ai-think-body">${steps.map(esc).join('<br>')}</div></details>` :
+      duration == null ? '' : '<div class="ai-pending">' + progress + '</div>'}
+    <div class="ai-msg-body ai-md">${turn.reply ? renderSafeMarkdown(turn.reply) : ''}</div>
+    ${turn.notice ? '<div class="chat-notice">' + esc(turn.notice) + '</div>' : ''}`;
+  if (!busy) {
+    const body = answer.querySelector('.ai-msg-body');
+    const actions = document.createElement('div');
+    actions.className = 'reply-actions';
+    const copy = async text => showToast(await copyPlainText(text) ? '已复制' : '复制失败');
+    if (turn.reply) {
+      const quote = iconButton('quote', '引用', () => {
+        const selected = window.getSelection();
+        const text = selected && body.contains(selected.anchorNode) && body.contains(selected.focusNode)
+          ? selected.toString().trim() : '';
+        state.attachedRefs = state.attachedRefs.filter(r => r.type !== 'quote');
+        state.attachedRefs.push({ type: 'quote', text: text || body.innerText.trim() || turn.reply });
+        renderAttachedRefs();
+        $('aiInput').focus();
+      });
+      quote.onmousedown = e => e.preventDefault();
+      actions.append(iconButton('copy', '复制', () => copy(turn.reply)), quote);
+    }
+    actions.append(iconButton('retry', turn.notice ? '重试' : '重新生成', () => {
+      if (running.has(chat.id) || $('aiInput').value.trim() || state.attachedRefs.length) return showToast('请先处理当前输入');
+      $('aiInput').value = turn.ask;
+      state.attachedRefs = (turn.refs || []).filter(r => !['link', 'style'].includes(r.type));
+      renderAttachedRefs();
+      submitMessage();
+    }));
+    const more = document.createElement('div');
+    more.hidden = true;
+    more.className = 'reply-more';
+    if (turn.reply) more.append(iconButton('copy', '复制纯文本', () => copy(body.innerText)));
+    more.append(iconButton('undo', '重新编辑提问', () => {
+      if ($('aiInput').value.trim()) return showToast('请先处理当前输入');
+      $('aiInput').value = turn.ask;
+      $('aiInput').focus();
+    }));
+    actions.append(iconButton('more', '更多操作', () => { more.hidden = !more.hidden; }), more);
+    if (turn.learned && memory.split('\n').includes(turn.learned)) {
+      actions.append(iconButton('undo', '撤销记忆 · ' + turn.learned, e => {
+        memory = memory.split('\n').filter(line => line !== turn.learned).join('\n');
+        savePreferences();
+        e.currentTarget.remove();
+      }));
+    }
+    answer.append(actions);
+  }
+  if (turn.login) {
+    const btn = document.createElement('button');
+    btn.className = 'ai-act-btn';
+    btn.textContent = '打开终端登录';
+    btn.onclick = async () => {
+      const r = await fetch('/api/agent/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: turn.login }) });
+      showToast(r.ok ? '请完成登录后重试' : '无法打开登录窗口');
+    };
+    answer.append(btn);
+  }
+  if (turn.review) {
+    const { slug } = turn.review;
+    const link = document.createElement('button');
+    link.className = 'chat-edit-link';
+    link.title = '在编辑器中审阅';
+    link.innerHTML = chatIcon('file') + '<span>' + esc(slug.split('/').pop()) + '</span>' +
+      '<small>' + reviewParts(turn.review).changes.length + ' 处修改</small>' + chatIcon('open');
+    link.onclick = async () => {
+      if (state.activeSlug !== slug || state.activePageTab) await openArticle(slug);
+      if (turn.review && !showReview(chat, turn)) showToast('原稿已变化，请重新生成修改建议');
+    };
+    answer.append(link);
+  }
+  if (follow) box.scrollTop = box.scrollHeight;
+}
+
+const normalizeLines = text => text.replace(/\r\n/g, '\n');
+let editingReview = null;
+
+function reviewParts({ before, after }) {
+  const parts = diffLines(before, after);
+  const changes = [];
+  let from = 0;
+  for (const [i, part] of parts.entries()) {
+    if (part.added || part.removed) {
+      if (part.removed || !parts[i - 1]?.removed) changes.push({ from, lines: 0 });
+      part.change = changes.at(-1);
+      if (part.added) part.change.lines = part.count;
+      else part.change.removed = part.value;
+    }
+    if (!part.removed) from += normalizeLines(part.value).length;
+  }
+  return { parts, changes };
+}
+
+function closeReview() {
+  liveEditor?.closeReview();
+  if (editingReview) $('saveState').textContent = '已保存';
+  editingReview = null;
+  $('editReviewBar').hidden = true;
+  $('btnEditorMode').disabled = false;
+  $('titleInput').readOnly = false;
+}
+
+function restoreReview() {
+  if (!state.activeSlug || editingReview) return;
+  for (const chat of [...chats.values()].sort((a, b) => b.updated - a.updated)) {
+    for (const turn of [...chat.turns].reverse()) {
+      if (turn.review?.slug === state.activeSlug && showReview(chat, turn)) return;
+    }
+  }
+}
+
+function moveLinkedChats(from, to) {
+  for (const chat of chats.values()) {
+    if (chat.slug !== from && !chat.slug?.startsWith(from + '/')) continue;
+    chat.slug = to + chat.slug.slice(from.length);
+    for (const turn of chat.turns) {
+      if (turn.review) turn.review.slug = chat.slug;
+    }
+    persistChat(chat.id, chat);
+  }
+  updateChatBar();
+}
+
+function showReview(chat, turn, index = 0) {
+  const review = turn.review;
+  if (!review || state.isFixture || editingReview?.saving || state.activeSlug !== review.slug || $('editor').value !== normalizeLines(review.before)) return false;
+  const { parts, changes } = reviewParts(review);
+  if (!changes.length) return false;
+  const bar = $('editReviewBar');
+  const count = document.createElement('span');
+  const current = editingReview = { chat, turn };
+  const go = n => {
+    index = (n + changes.length) % changes.length;
+    changes.forEach((c, i) => c.element.classList.toggle('current', i === index));
+    count.textContent = (index + 1) + ' / ' + changes.length;
+    liveEditor.revealReview(changes[index].from);
+  };
+  const decide = async (accept, target) => {
+    if (editingReview !== current || current.saving) return;
+    current.saving = true;
+    const { before, slug } = review;
+    const content = parts.filter(part => {
+      if (!part.change) return true;
+      const selected = !target || part.change === target;
+      return selected === accept ? part.added : part.removed;
+    }).map(part => part.value).join('');
+    try {
+      if (accept) {
+        await flushPendingSave();
+        if (editingReview !== current || $('editor').value !== normalizeLines(before)) return;
+        const res = await fetch('/api/articles/' + encodeURIComponent(slug), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content, baseContent: before }),
+        });
+        if (res.status === 409) current.conflict = true;
+        if (!res.ok) throw new Error(current.conflict ? '原稿已变化，请重新生成建议' : '写入失败');
+        review.before = content;
+        review.accepted = true;
+        if (state.activeSlug === slug && $('editor').value === normalizeLines(before)) {
+          $('editor').value = content;
+          liveEditor.setValue(content, { slug, manifest: state.activeManifest });
+          renderPreview();
+          updateStatusBar();
+        }
+      } else {
+        review.after = content;
+      }
+      if (review.before === review.after) {
+        turn.notice = review.accepted ? '已采纳修改' : '已保留原文';
+        delete turn.review;
+      }
+      if (editingReview === current) {
+        closeReview();
+        if (turn.review) showReview(chat, turn, target ? changes.indexOf(target) : 0);
+        else if (current.conflict) await openArticle(slug);
+      }
+      persistChat(chat.id, chat);
+      if (currentChat === chat) {
+        const answer = $('aiMessages').querySelectorAll('.ai-msg:not(.user)')[chat.turns.indexOf(turn)];
+        if (answer) renderTurn(chat, turn, answer);
+      }
+      if (accept) await loadArticles();
+    } catch (err) { showToast(err.message); }
+    finally { current.saving = false; }
+  };
+  for (const change of changes) {
+    const block = change.element = document.createElement('div');
+    block.className = 'edit-change';
+    if (change.removed) {
+      const removed = document.createElement('del');
+      removed.textContent = change.removed.replace(/\r?\n$/, '') || ' ';
+      block.append(removed);
+    }
+    const buttons = document.createElement('div');
+    buttons.append(iconButton('accept', '接受此处', () => decide(true, change)),
+      iconButton('reject', '拒绝此处', () => decide(false, change)));
+    block.append(buttons);
+  }
+  bar.replaceChildren(iconButton('up', '上一处', () => go(index - 1)), count,
+    iconButton('down', '下一处', () => go(index + 1)),
+    iconButton('acceptAll', '接受全部剩余修改', () => decide(true)),
+    iconButton('rejectAll', '拒绝全部剩余修改', () => decide(false)));
+  bar.hidden = false;
+  $('saveState').textContent = '待审阅';
+  $('btnEditorMode').disabled = true;
+  $('titleInput').readOnly = true;
+  liveEditor.showReview(normalizeLines(review.after), changes);
+  go(Math.min(index, changes.length - 1));
+  return true;
+}
+
+function savePreferences() {
+  persistChat('memory', { enabled: $('autoMemory').checked, text: memory });
+  $('memoryText').value = memory;
+}
+
+function learnPreference(chat, turn) {
+  if (!$('autoMemory').checked || turn.ask.length > 180) return;
+  const explicit = turn.ask.match(/^(?:请)?(?:记住(?:了|一下)?[，,:： ]*|以后|今后|往后|每次)([^。！？\n]{3,80})/);
+  const repeated = turn.ask.match(/^(?:请)?((?:少用|多用|不要用|别用|避免|尽量用)[^。！？\n]{2,35})/);
+  const line = (explicit?.[1] || repeated?.[1] || '').trim();
+  if (!line || /这次|本次|这篇|今天|这段|密码|密钥|手机号|身份证|https?:|@|\d{7}/i.test(line)) return;
+  if (!explicit && !chat.turns.slice(0, -1).some(t => t.ask.includes(line))) return;
+  if (memory.includes(line) || memory.length + line.length >= 4000) return;
+  memory = [memory, line].filter(Boolean).join('\n');
+  turn.learned = line;
+  savePreferences();
+}
+
+function renderQueue() {
+  const chat = currentChat;
+  const box = $('chatQueue');
+  box.hidden = !chat?.queue?.length;
+  if (box.hidden) return;
+  box.innerHTML = chat.queue.map((item, i) => `<div data-index="${i}">
+    <span>${i === 0 && !running.has(chat.id) ? '<button data-next>继续</button>' : '排队'}</span>
+    <input aria-label="编辑排队消息" value="${esc(item.prompt)}" />
+    <button data-remove aria-label="删除排队消息">×</button></div>`).join('');
+  for (const row of box.children) {
+    const i = Number(row.dataset.index);
+    const item = chat.queue[i];
+    const input = row.querySelector('input');
+    input.oninput = () => { item.prompt = input.value; };
+    input.onchange = () => persistChat(chat.id, chat);
+    input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } };
+    row.querySelector('[data-remove]').onclick = e => {
+      e.preventDefault();
+      chat.queue.splice(i, 1);
+      renderQueue();
+      persistChat(chat.id, chat);
+    };
+    if (i === 0 && !running.has(chat.id)) row.querySelector('[data-next]').onclick = e => {
+      e.preventDefault();
+      nextMessage(chat);
+    };
+  }
+}
+
+function nextMessage(chat) {
+  if (!chat.queue?.length || running.has(chat.id)) return;
+  if (!chat.queue[0].prompt.trim()) return;
+  runAgentChat(chat, chat.queue.shift());
+}
+
+async function submitMessage(steer = false) {
+  if (uploading) return showToast('请等待附件添加完成');
   const active = getActiveAgent();
-  if (!active) {
-    showToast('未检测到本机 CLI Agent，请先安装 Antigravity / Claude / Codex / Gemini / OpenCode');
+  if (!active) return showToast('请先在 Agent 配置中安装或登录智能体');
+  const input = $('aiInput');
+  const prompt = input.value.trim() || (state.attachedRefs.some(r => r.type === 'file') ? '请分析附件' : '');
+  if (!prompt) return;
+  const chat = currentChat ||= {
+    id: crypto.randomUUID(), title: prompt.slice(0, 32), turns: [],
+    slug: state.isFixture || detached ? '' : state.activeSlug || '',
+  };
+  const run = running.get(chat.id);
+  if (steer && run) {
+    if (!run.turnId || state.attachedRefs.some(ref => ['file', 'selection', 'quote'].includes(ref.type))) return showToast('当前无法立即补充这条消息，可按 Enter 排队');
+    try {
+      const res = await fetch('/api/agent/steer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threadId: chat.session.id, turnId: run.turnId, text: prompt }) });
+      if (!res.ok) throw new Error();
+      run.turn.ask += '\n补充：' + prompt;
+      run.answer.previousElementSibling.querySelector(':scope > span').textContent = run.turn.ask;
+      if (chat === currentChat && input.value.trim() === prompt) input.value = '';
+      persistChat(chat.id, chat);
+    } catch { showToast('未能插入当前任务，消息已保留'); }
     return;
   }
-  const activeModel = getActiveModel(active);
-  const activeEffort = getActiveEffort(active, activeModel);
-  const wireModelId = resolveWireModelId(active, activeModel, activeEffort);
-  const effTag = activeEffort ? ` · ${EFFORT_SHORT_LABELS[activeEffort] || activeEffort}` : '';
-  const headLabel = activeModel && activeModel.id ? `${active.name} · ${activeModel.label}${effTag}` : active.name;
+  detached = false;
+  const model = getActiveModel(active);
+  const effort = getActiveEffort(active, model);
+  const item = { prompt, agentId: active.id, modelId: resolveWireModelId(active, model, effort),
+    label: model?.label || active.name, effort, refs: [...state.attachedRefs] };
+  chat.refs = state.attachedRefs = item.refs.filter(ref => ref.type === 'article');
+  renderAttachedRefs();
+  chat.draft = input.value = '';
+  input.style.height = '';
+  if (!run) return runAgentChat(chat, item);
+  (chat.queue ||= []).push(item);
+  renderQueue();
+  persistChat(chat.id, chat);
+}
 
-  const box = $('aiMessages');
-  // Clear initial welcome banner once user starts chatting
-  if (box.querySelector('.ai-empty')) box.innerHTML = '';
-
-  const u = document.createElement('div');
-  u.className = 'ai-msg user';
-  u.innerHTML = `<div class="ai-msg-body">${esc(prompt)}</div>`;
-  box.appendChild(u);
-
-  const a = document.createElement('div');
-  a.className = 'ai-msg';
-  a.innerHTML = `<div class="ai-msg-head">${esc(headLabel)}</div><div class="ai-msg-body">思考中…</div>`;
-  box.appendChild(a);
-  box.scrollTop = box.scrollHeight;
-
-  const bodyEl = a.querySelector('.ai-msg-body');
-  const sendBtn = $('btnAiSend');
-  const abortCtrl = new AbortController();
-  state.agentStreaming = true;
-  state.agentAbortCtrl = abortCtrl;
-  if (sendBtn) {
-    sendBtn.classList.add('stopping');
-    sendBtn.innerHTML = STOP_SVG;
-    sendBtn.title = '停止生成';
+async function runAgentChat(chat, { prompt, agentId, modelId, label, effort, refs }) {
+  const turn = { ask: prompt, reply: '', model: label, steps: [], refs };
+  const run = { turn, abort: new AbortController(), status: '正在连接', mascot: 'writing', started: Date.now() };
+  const history = chat.turns.slice(-4).flatMap(t => [
+    { role: 'user', content: t.ask }, { role: 'assistant', content: t.reply },
+  ]);
+  chat.updated = Date.now();
+  chat.turns.push(turn);
+  chats.set(chat.id, chat);
+  running.set(chat.id, run);
+  persistChat(chat.id, chat);
+  if (chat === currentChat) {
+    showHistory(false);
+    renderQueue();
+    appendTurn(chat, turn);
+    $('aiMessages').scrollTop = $('aiMessages').scrollHeight;
   }
-
-  let fullReply = '';
-  let hasError = false;
-  let errorAuthInfo = null;
-  let articleEditInfo = null;
-  const startedAt = Date.now();
-  const waitTimer = setInterval(() => {
-    if (fullReply || hasError) return;
-    const sec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
-    bodyEl.textContent = `思考中… ${sec}s`;
+  updateChatBar();
+  const elapsed = () => Math.floor((Date.now() - run.started) / 1000);
+  const clock = setInterval(() => {
+    const label = run.answer?.querySelector('time');
+    if (label) label.textContent = elapsed() + 's';
   }, 1000);
-
-  let extraContext = '';
-  for (const ref of state.attachedRefs) {
-    if (ref.type === 'article' && ref.id) {
-      try {
-        const r = await fetch(`/api/articles/${encodeURIComponent(ref.id)}`);
-        if (r.ok) {
-          const d = await r.json();
-          if (d?.article?.content) {
-            extraContext += `\n\n【引用稿件：${d.article.title || ref.label}】\n${d.article.content.slice(0, 6000)}`;
-          }
-        }
-      } catch { /* ignore */ }
+  let frame;
+  let finished = false;
+  let raw = '';
+  let lastPaint = 0;
+  const redraw = () => {
+    frame = 0;
+    // Preview streamed prose without feeding a partial draft into the save path.
+    if (chat.slug && chat.slug === state.activeSlug && !state.activePageTab && !state.isFixture &&
+        (!editingReview || editingReview.turn === turn) && !state.saveTimer && !state.savePromise &&
+        !finished && !turn.notice && raw.includes('<cde-draft>') && Date.now() - lastPaint > 140) {
+      const draft = raw.split('<cde-draft>')[1].split('</cde-draft>')[0].replace(/<[^>\n]*$/, '').trimStart();
+      if (draft) {
+        editingReview = { chat, turn };
+        $('btnEditorMode').disabled = $('titleInput').readOnly = true;
+        $('saveState').textContent = '正在改稿…';
+        liveEditor.showReview(draft);
+        lastPaint = Date.now();
+      }
     }
-  }
-  const finalPrompt = extraContext ? `${prompt}${extraContext}` : prompt;
-
+    if (chat === currentChat) renderTurn(chat, turn, run.answer);
+  };
   try {
-    const resp = await fetch('/api/agent/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        agentId: active.id,
-        model: wireModelId,
-        effort: activeEffort,
-        slug: state.isFixture ? '' : (state.activeSlug || ''),
-        prompt: finalPrompt,
-        history: state.agentHistory.slice(-8),
-        title: $('titleInput').value || state.activeTitle || '',
-        content: $('editor').value || '',
-        includeStyle: true,
-      }),
-      signal: abortCtrl.signal,
-    });
-
-    if (!resp.ok || !resp.body) {
-      const errData = await resp.json().catch(() => ({}));
-      throw new Error(errData.error || `请求失败（HTTP ${resp.status}）`);
+    await flushPendingSave();
+    let extra = '';
+    for (const ref of refs) {
+      if (ref.type === 'selection' && chat.slug === ref.id) extra += '\n\n【仅修改这段选文，保留其他正文】\n' + ref.text;
+      if (ref.type === 'quote') extra += '\n\n【引用上文，作为参考】\n' + ref.text;
+      if (ref.type !== 'article') continue;
+      const r = await fetch('/api/articles/' + encodeURIComponent(ref.id));
+      if (!r.ok) throw new Error('无法读取引用稿件 ' + ref.label);
+      const { article } = await r.json();
+      extra += '\n\n【引用稿件：' + ref.label + '】\n' + article.content.slice(0, 6000);
     }
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder('utf-8');
+    const session = chat.session;
+    const sessionId = session?.agent === agentId && session.model === modelId ? session.id : '';
+    if (!sessionId) delete chat.context;
+    const resp = await fetch('/api/agent/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: run.abort.signal,
+      body: JSON.stringify({ agentId, model: modelId, effort, sessionId, slug: chat.slug,
+        files: refs.filter(r => r.type === 'file').map(r => r.id),
+        prompt: prompt + extra, history, memory: $('autoMemory').checked ? memory : '', includeStyle: true }),
+    });
+    if (!resp.ok) throw new Error((await resp.json()).error || '请求失败');
+    const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
     let buf = '';
-
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const blocks = buf.split('\n\n');
-      buf = blocks.pop() || '';
+      const blocks = (buf + value).split('\n\n');
+      buf = blocks.pop();
       for (const block of blocks) {
-        const lines = block.split('\n');
-        let evName = 'message';
-        let dataLine = '';
-        for (const line of lines) {
-          if (line.startsWith('event:')) evName = line.slice(6).trim();
-          else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
-        }
-        if (!dataLine) continue;
-        let parsed = null;
-        try { parsed = JSON.parse(dataLine); } catch { continue; }
-        if (evName === 'chunk' && parsed?.text) {
-          fullReply += parsed.text;
-          bodyEl.classList.add('ai-md');
-          bodyEl.innerHTML = renderSafeMarkdown(fullReply);
-          box.scrollTop = box.scrollHeight;
-        } else if (evName === 'article_updated' && parsed?.article) {
-          articleEditInfo = parsed;
-          if (!state.isFixture && parsed.slug === state.activeSlug) {
-            const art = parsed.article;
-            $('editor').value = art.content || '';
-            if (art.title) {
-              $('titleInput').value = art.title;
-              state.activeTitle = art.title;
-            }
-            liveEditor?.setValue(art.content || '');
-            setSaveState('已由 AI 更新');
-            updateDocCrumb();
-            updateCounts();
-            renderPreview();
-          }
-        } else if (evName === 'error') {
-          hasError = true;
-          a.classList.add('err');
-          bodyEl.classList.remove('ai-md');
-          bodyEl.textContent = parsed?.message || 'Agent 执行失败';
-          if (parsed?.authRequired) {
-            errorAuthInfo = { agentId: active.id, loginCmd: parsed.loginCmd || active.cmd };
-          }
+        const [event, line] = block.split('\n');
+        const data = JSON.parse(line.slice(6));
+        switch (event.slice(7)) {
+          case 'start': run.status = '已发送，等待响应'; break;
+          case 'session': chat.session = { agent: agentId, model: modelId, id: data.sessionId }; break;
+          case 'steer': run.turnId = data.turnId; run.status = '正在处理'; break;
+          case 'context': chat.context = data; break;
+          case 'thinking': run.status = '正在思考'; break;
+          case 'step':
+            if (turn.steps.at(-1) !== data.label) turn.steps.push(data.label);
+            run.status = data.label;
+            run.mascot = /检索|查找|网页/.test(data.label) ? 'radar' : 'writing';
+            if (currentChat === chat) updateChatBar();
+            break;
+          case 'chunk':
+            raw += data.text;
+            run.status = raw.includes('<cde-draft>') ? '正在写稿' : '正在回复';
+            turn.reply = raw.split('<cde-draft>')[0].replace(/<[^>\n]*$/, '').trimEnd();
+            break;
+          case 'review': turn.review = { ...data, slug: chat.slug }; break;
+          case 'error':
+            if (data.authRequired) turn.login = agentId;
+            throw new Error(data.message || '生成失败');
+          case 'done': finished = true; break;
         }
       }
+      if (!frame) frame = requestAnimationFrame(redraw);
     }
-
-    if (!hasError && !fullReply.trim()) {
-      bodyEl.classList.remove('ai-md');
-      bodyEl.textContent = articleEditInfo ? '已直接修改当前稿件。' : '（无输出）';
-    } else if (!hasError && fullReply.trim()) {
-      state.agentHistory.push({ role: 'user', content: prompt });
-      state.agentHistory.push({ role: 'assistant', content: fullReply.trim() });
-      if (state.agentHistory.length > 16) state.agentHistory = state.agentHistory.slice(-16);
+    if (!finished) throw new Error('连接中断，请重试');
+    if (!turn.review && (!chat.slug || !raw.includes('<cde-draft>'))) turn.reply = raw.replace(/<\/?cde-draft>/g, '').trim();
+    else if (!turn.review && chat.slug) turn.notice = raw.includes('</cde-draft>') ? '正文没有变化' : '改稿返回不完整，请重试';
+    if (!turn.reply.includes('```')) {
+      turn.reply = turn.reply.replace(/<p\s+style=["'][^>]*>([\s\S]*?)<\/p>/gi, '$1\n');
     }
+    if (!turn.reply && !turn.review) turn.notice = '本次没有返回内容';
+    learnPreference(chat, turn);
   } catch (err) {
-    if (err?.name === 'AbortError') {
-      if (!fullReply.trim()) {
-        bodyEl.classList.remove('ai-md');
-        bodyEl.textContent = '已停止生成';
-      }
-    } else {
-      hasError = true;
-      a.classList.add('err');
-      bodyEl.classList.remove('ai-md');
-      bodyEl.textContent = err?.message || 'Agent 调用失败';
-    }
+    chat.session = null;
+    turn.notice = err.name === 'AbortError' ? '已停止生成' : err.message;
   } finally {
-    clearInterval(waitTimer);
-    state.agentStreaming = false;
-    state.agentAbortCtrl = null;
-    if (sendBtn) {
-      sendBtn.classList.remove('stopping');
-      sendBtn.innerHTML = SEND_SVG;
-      sendBtn.title = '发送 (Enter)';
+    if (frame) cancelAnimationFrame(frame);
+    clearInterval(clock);
+    turn.seconds = elapsed();
+    running.delete(chat.id);
+    redraw();
+    if (editingReview?.turn === turn) closeReview();
+    updateChatBar();
+    renderQueue();
+    persistChat(chat.id, chat);
+    if (agentId === 'codex') refreshLimits(true);
+    if (finished && chat === currentChat) {
+      $('chatMascot').src = '/mascot/shipped.png';
+      setTimeout(() => { if (currentChat === chat && !running.has(chat.id)) updateChatBar(); }, 2000);
     }
-    if (hasError && errorAuthInfo) {
-      const authBar = document.createElement('div');
-      authBar.className = 'ai-msg-actions';
-      authBar.innerHTML = `
-        <button class="ai-act-btn" data-act="login" type="button">打开终端登录</button>
-        <button class="ai-act-btn" data-act="copy-cmd" type="button">复制命令 (${esc(errorAuthInfo.loginCmd)})</button>`;
-      authBar.querySelector('[data-act="login"]').addEventListener('click', async () => {
-        try {
-          const r = await fetch('/api/agent/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ agentId: errorAuthInfo.agentId }),
-          });
-          const d = await r.json().catch(() => ({}));
-          if (r.ok && d.ok) showToast('已弹出终端窗口，完成登录后回到这里继续发送即可', 3000);
-          else showToast(d.message || d.error || `请在终端运行 ${errorAuthInfo.loginCmd}`);
-        } catch {
-          showToast(`请在终端运行 ${errorAuthInfo.loginCmd}`);
-        }
-      });
-      authBar.querySelector('[data-act="copy-cmd"]').addEventListener('click', async () => {
-        const ok = await copyPlainText(errorAuthInfo.loginCmd);
-        showToast(ok ? `已复制「${errorAuthInfo.loginCmd}」` : '复制失败');
-      });
-      a.appendChild(authBar);
-      box.scrollTop = box.scrollHeight;
-    } else if (articleEditInfo && articleEditInfo.slug === state.activeSlug) {
-      const diffRes = computeLineDiff(articleEditInfo.beforeContent ?? '', articleEditInfo.article?.content ?? '');
-      if (diffRes.added || diffRes.removed) {
-        const diffBox = document.createElement('details');
-        diffBox.className = 'ai-diff-card';
-        diffBox.open = diffRes.lines.length <= 24;
-        const rowsHtml = diffRes.lines.map((l) => {
-          const sign = l.type === 'add' ? '+' : (l.type === 'del' ? '-' : ' ');
-          return `<div class="ai-diff-line ${l.type}"><span>${sign}</span><code>${esc(l.text)}</code></div>`;
-        }).join('');
-        diffBox.innerHTML = `
-          <summary class="ai-diff-summary">
-            <span>查看稿件变更</span>
-            <span class="ai-diff-stats"><em class="add">+${diffRes.added}</em> <em class="del">-${diffRes.removed}</em></span>
-          </summary>
-          <div class="ai-diff-body">${rowsHtml}${diffRes.truncated ? '<div class="ai-diff-more">… 更多变更请直接在编辑器查看</div>' : ''}</div>`;
-        a.appendChild(diffBox);
-      }
-      const editBar = document.createElement('div');
-      editBar.className = 'ai-msg-actions';
-      editBar.innerHTML = `
-        <span class="ai-edit-badge">已直接修改当前稿件</span>
-        <button class="ai-act-btn" data-act="undo-ai-edit" type="button">撤销本次修改</button>`;
-      editBar.querySelector('[data-act="undo-ai-edit"]').addEventListener('click', async (ev) => {
-        const btn = ev.currentTarget;
-        const prev = articleEditInfo.beforeContent ?? '';
-        $('editor').value = prev;
-        liveEditor?.setValue(prev);
-        updateCounts();
-        renderPreview();
-        await saveArticle();
-        btn.disabled = true;
-        btn.textContent = '已撤销';
-        showToast('已恢复到 AI 修改前的稿件内容');
-      });
-      a.appendChild(editBar);
-      box.scrollTop = box.scrollHeight;
-    } else if (!hasError && fullReply.trim()) {
-      const actions = document.createElement('div');
-      actions.className = 'ai-msg-actions';
-      actions.innerHTML = `
-        <button class="ai-act-btn" data-act="copy" type="button">复制</button>
-        <button class="ai-act-btn" data-act="insert" type="button">插入光标处</button>
-        <button class="ai-act-btn" data-act="replace" type="button">替换全文</button>`;
-      actions.querySelector('[data-act="copy"]').addEventListener('click', async () => {
-        const ok = await copyPlainText(fullReply.trim());
-        showToast(ok ? '已复制回复' : '复制失败');
-      });
-      actions.querySelector('[data-act="insert"]').addEventListener('click', () => {
-        if (state.isFixture) { showToast('基准样本为只读'); return; }
-        const text = `\n${fullReply.trim()}\n`;
-        if (liveEditor?.insertText) liveEditor.insertText(text, null);
-        else {
-          $('editor').value = `${$('editor').value}${text}`;
-          renderPreview();
-          updateStatusBar();
-          scheduleSave();
-        }
-        showToast('已插入到编辑器');
-      });
-      actions.querySelector('[data-act="replace"]').addEventListener('click', () => {
-        if (state.isFixture) { showToast('基准样本为只读'); return; }
-        const next = fullReply.trim();
-        $('editor').value = next;
-        if (liveEditor) {
-          liveEditor.setValue(next, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: state.assetBaseUrl });
-        }
-        renderPreview();
-        updateStatusBar();
-        scheduleSave();
-        showToast('已替换全文（可 Ctrl+Z 撤销）');
-      });
-      a.appendChild(actions);
-      box.scrollTop = box.scrollHeight;
-    }
+    if (turn.review && !editingReview) showReview(chat, turn);
+    if (finished) nextMessage(chat);
   }
+}
+
+let quota = [];
+let quotaUpdated = 0;
+let quotaAttempt = 0;
+let quotaPending = false;
+
+function renderLimits() {
+  const supported = getActiveAgent()?.id === 'codex';
+  const btn = $('btnChatLimits');
+  const left = w => Math.max(0, Math.min(100, 100 - w.usedPercent));
+  const primary = supported && quota[0];
+  btn.style.setProperty('--remain', primary ? left(primary) + '%' : '0%');
+  btn.title = primary ? '剩余额度 ' + left(primary) + '%' : '查看账户额度';
+  const panel = $('chatLimits');
+  panel.innerHTML = !supported ? '当前智能体未提供可读取的额度' :
+    !quota.length ? (quotaPending ? '正在读取额度…' : '暂时无法读取 Codex 额度') :
+    quota.map(w => {
+      const mins = Number(w.windowDurationMins);
+      const label = mins === 10080 ? '每周' : mins % 60 ? mins + ' 分钟' : mins / 60 + ' 小时';
+      const reset = w.resetsAt ? new Date(w.resetsAt * 1000).toLocaleString('zh-CN') + ' 重置' : '';
+      return `<div>${label}额度 · 剩余 ${left(w)}%</div><progress max="100" value="${left(w)}"></progress><small>${reset}</small>`;
+    }).join('') + '<div><small>更新于 ' + new Date(quotaUpdated).toLocaleTimeString('zh-CN') + '</small></div>';
+  const context = currentChat?.context;
+  if (supported && context?.total) panel.insertAdjacentHTML('beforeend', '<div>上下文已用 ' + Math.round(context.used / context.total * 100) + '%</div>');
+}
+
+async function refreshLimits(force = false) {
+  if (getActiveAgent()?.id !== 'codex' || quotaPending || (!force && Date.now() - quotaAttempt < 60000)) return renderLimits();
+  quotaPending = true;
+  quotaAttempt = Date.now();
+  renderLimits();
+  try {
+    const { limits } = await (await fetch('/api/agents/codex/limits')).json();
+    if (limits?.length) {
+      quota = limits;
+      quotaUpdated = Date.now();
+    }
+  } catch { /* Keep last known windows and their timestamp. */ }
+  quotaPending = false;
+  renderLimits();
 }
 
 function updateStatusBar() {
@@ -1148,7 +1579,7 @@ function updateStatusBar() {
   const activeAgent = getActiveAgent();
   const agentBtnHtml = `<button class="sb-plug sb-agent" id="sbAgent" type="button" title="点击打开本地 Agent 面板 (Ctrl+J)"><i class="sb-dot ${activeAgent ? 'ok' : ''}"></i>${esc(activeAgent ? activeAgent.name : '未检测到 Agent')}</button>`;
   const otherPluginsHtml = state.plugins
-    .filter((p) => p.id !== 'agent-gemini')
+    .filter((p) => p.slot !== 'agent')
     .map((p) => {
       const coseOnline = p.id === 'doocs-cose' && state.publish.coseConnected;
       const status = coseOnline ? 'online' : p.status;
@@ -1201,6 +1632,8 @@ function switchView(view) {
 
 function isAnyModalOpen() {
   return !$('updateMask').hidden
+    || $('filePreview').open
+    || !$('chatLimits').hidden
     || !$('publishMask').hidden
     || !$('folderModalMask').hidden
     || !$('newArticleMask').hidden
@@ -1521,6 +1954,13 @@ function setArticleActionsVisible(visible) {
 
 function unmountWorkspacePageTab({ silent = false } = {}) {
   const hadPage = Boolean(state.activePageTab);
+  if (state.activePageTab === 'chat') {
+    $('previewPane').before($('aiDrawer'));
+    $('btnChatExpand').title = '在标签页中打开';
+    $('btnChatExpand').setAttribute('aria-label', '在标签页中打开');
+    state.activePageTab = null;
+    applySplitLayout();
+  }
   const host = $('workspacePageHost');
   const stage = document.querySelector('.stage');
   if (host && stage) {
@@ -1562,7 +2002,14 @@ async function openWorkspacePageTab(pageKey, { url = '' } = {}) {
   const viewEl = $(`view-${pageKey}`);
   const host = $('workspacePageHost');
   const docBody = $('editorDocBody');
-  if (viewEl && host) {
+  if (pageKey === 'chat') {
+    host.appendChild($('aiDrawer'));
+    host.hidden = false;
+    applySplitLayout();
+    $('btnChatExpand').title = '移回侧栏';
+    $('btnChatExpand').setAttribute('aria-label', '移回侧栏');
+    $('aiInput').focus();
+  } else if (viewEl && host) {
     viewEl.classList.add('active', 'in-tab');
     host.appendChild(viewEl);
     host.hidden = false;
@@ -1689,7 +2136,9 @@ async function closeDocTab(tabId) {
       if (nextPage) await openWorkspacePageTab(nextPage);
       else await openArticle(nextId);
     } else {
+      closeReview();
       state.activeSlug = null;
+      updateChatBar();
       state.activeTitle = '';
       state.activeStatus = 'draft';
       state.activePublished = {};
@@ -2356,6 +2805,7 @@ function applyEditorMode({ focus = false } = {}) {
 }
 
 function toggleEditorMode(force) {
+  if (editingReview) return;
   const next = typeof force === 'string' ? force : (state.editorMode === 'live' ? 'source' : 'live');
   state.editorMode = next === 'source' ? 'source' : 'live';
   localStorage.setItem('cde.editorMode', state.editorMode);
@@ -2363,11 +2813,16 @@ function toggleEditorMode(force) {
 }
 
 async function flushPendingSave() {
-  if (!state.saveTimer) return;
-  clearTimeout(state.saveTimer);
-  state.saveTimer = null;
-  if (!state.isFixture && state.activeSlug) {
-    await saveArticle();
+  if (state.saveTimer) {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
+    if (!state.isFixture && state.activeSlug) {
+      await saveArticle();
+      return;
+    }
+  }
+  if (state.savePromise) {
+    try { await state.savePromise; } catch { /* ignore */ }
   }
 }
 
@@ -2379,6 +2834,7 @@ async function openArticle(slug) {
   if (!resp.ok) { showToast('无法读取文章'); return; }
   if (state.activePageTab) unmountWorkspacePageTab({ silent: true });
   const data = await resp.json();
+  closeReview();
   state.activeSlug = data.article.slug;
   state.activeTitle = data.article.title || '';
   state.activeStatus = data.article.status || 'draft';
@@ -2386,6 +2842,7 @@ async function openArticle(slug) {
   state.activeManifest = data.article.manifest || null;
   state.isFixture = false;
   state.assetBaseUrl = null;
+  updateChatBar();
   $('titleInput').value = state.activeTitle;
   $('editor').value = data.article.content || '';
   $('saveState').textContent = '已保存';
@@ -2394,6 +2851,7 @@ async function openArticle(slug) {
   if (liveEditor) {
     liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
   }
+  restoreReview();
   syncEditorHighlight();
   addOpenTab(state.activeSlug);
   renderSheetList();
@@ -2411,12 +2869,14 @@ async function openAcidTestFixture() {
     const resp = await fetch('/api/fixture/kitchen-sink');
     if (!resp.ok) { showToast('无法加载基准测试稿'); return; }
     const data = await resp.json();
+    closeReview();
     state.activeSlug = null;
     state.activeTitle = data.article.title || '';
     state.activeStatus = 'draft';
     state.activePublished = {};
     state.activeManifest = data.article.manifest || null;
     state.isFixture = true;
+    updateChatBar();
     state.assetBaseUrl = data.article.assetBaseUrl || '/api/fixture/asset';
     $('titleInput').value = state.activeTitle;
     $('editor').value = data.article.content || '';
@@ -2439,6 +2899,7 @@ async function openAcidTestFixture() {
 }
 
 async function saveArticle() {
+  if (editingReview) return;
   clearTimeout(state.saveTimer);
   state.saveTimer = null;
   if (state.isFixture) {
@@ -2451,27 +2912,35 @@ async function saveArticle() {
   const targetTitle = $('titleInput').value;
   const targetContent = $('editor').value;
   $('saveState').textContent = '保存中…';
-  try {
-    const resp = await fetch(`/api/articles/${encodeURIComponent(targetSlug)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: targetTitle, content: targetContent }),
-    });
-    const stillActive = state.activeSlug === targetSlug && !state.isFixture;
-    if (resp.ok) {
-      if (stillActive) {
-        state.activeTitle = targetTitle;
-        $('saveState').textContent = '已保存';
-        $('saveState').classList.remove('dirty');
+  const task = (async () => {
+    try {
+      const resp = await fetch(`/api/articles/${encodeURIComponent(targetSlug)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: targetTitle, content: targetContent }),
+      });
+      const stillActive = state.activeSlug === targetSlug && !state.isFixture;
+      if (resp.ok) {
+        if (stillActive) {
+          state.activeTitle = targetTitle;
+          $('saveState').textContent = '已保存';
+          $('saveState').classList.remove('dirty');
+        }
+        await loadArticles();
+      } else if (stillActive) {
+        $('saveState').textContent = '保存失败';
       }
-      await loadArticles();
-    } else if (stillActive) {
-      $('saveState').textContent = '保存失败';
+    } catch {
+      if (state.activeSlug === targetSlug && !state.isFixture) {
+        $('saveState').textContent = '保存失败';
+      }
     }
-  } catch {
-    if (state.activeSlug === targetSlug && !state.isFixture) {
-      $('saveState').textContent = '保存失败';
-    }
+  })();
+  state.savePromise = task;
+  try {
+    await task;
+  } finally {
+    if (state.savePromise === task) state.savePromise = null;
   }
 }
 
@@ -2602,11 +3071,14 @@ async function submitFolderModal(e) {
         s.startsWith(`${targetPath}/`) ? nextPath + s.slice(targetPath.length) : s
       ));
       saveOpenTabs();
+      moveLinkedChats(targetPath, nextPath);
       if (affectsActive) {
+        closeReview();
         state.activeSlug = nextPath + state.activeSlug.slice(targetPath.length);
         if (liveEditor) {
           liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
         }
+        restoreReview();
         renderPreview();
         updateStatusBar();
       }
@@ -2666,14 +3138,17 @@ async function moveArticleToFolder(slug, targetFolder) {
       saveCollapsedFolders();
     }
     if (data.newSlug) {
+      moveLinkedChats(slug, data.newSlug);
       state.openTabs = state.openTabs.map((s) => (s === slug ? data.newSlug : s));
       saveOpenTabs();
     }
     if (state.activeSlug === slug && data.newSlug) {
+      closeReview();
       state.activeSlug = data.newSlug;
       if (liveEditor) {
         liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
       }
+      restoreReview();
       renderPreview();
       updateStatusBar();
     }
@@ -2689,10 +3164,10 @@ function applySplitLayout() {
   const aiPane = $('aiDrawer');
   const pvPane = $('previewPane');
   const showPreview = state.previewOpen;
-  const showAgent = state.agentOpen && !showPreview;
+  const showAgent = state.agentOpen && !showPreview && state.activePageTab !== 'chat';
 
   if (pvPane) pvPane.hidden = !showPreview;
-  if (aiPane) aiPane.hidden = !showAgent;
+  if (aiPane) aiPane.hidden = !showAgent && state.activePageTab !== 'chat';
 
   split.classList.toggle('with-preview', showPreview);
   split.classList.toggle('with-agent', showAgent);
@@ -2709,6 +3184,7 @@ function togglePreview(force) {
 }
 
 function toggleAi(force) {
+  if (state.activePageTab === 'chat') unmountWorkspacePageTab();
   const next = typeof force === 'boolean' ? force : !(state.agentOpen && !state.previewOpen);
   state.agentOpen = next;
   if (next) state.previewOpen = false;
@@ -4094,6 +4570,7 @@ async function transcodeToPngIfNeeded(file) {
 }
 
 async function uploadAndInsertImages(files, pos = null) {
+  if (editingReview) return showToast('请先完成稿件审阅');
   if (state.isFixture) {
     showToast('基准样本为只读，请先切换到本地稿件再插入图片');
     return;
@@ -4201,26 +4678,130 @@ function bindEvents() {
   $('cmdBtn').addEventListener('click', openPalette);
   $('sbCmd').addEventListener('click', openPalette);
   $('btnToggleAgent')?.addEventListener('click', () => toggleAi());
-  $('btnClearAi')?.addEventListener('click', () => {
-    $('aiMessages').innerHTML = '';
-    state.attachedRefs = [];
-    state.agentHistory = [];
-    renderAttachedRefs();
-    $('aiInput')?.focus();
+  $('btnClearAi').onclick = () => openChat();
+  $('chatContext').onclick = () => {
+    if (currentChat) return openArticle(currentChat.slug);
+    detached = !detached;
+    updateChatBar();
+  };
+  $('btnChatHistory').onclick = () => {
+    showHistory($('chatHistory').hidden);
+    if (!$('chatHistory').hidden) $('chatSearch').focus();
+  };
+  $('chatSearch').oninput = renderHistory;
+  $('chatList').onclick = async (event) => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    const row = btn.closest('.chat-row');
+    const chat = chats.get(row.dataset.chat);
+    const action = btn.dataset.action;
+    if (action === 'open') return openChat(chat);
+    if (action === 'more') {
+      row.lastElementChild.hidden = !row.lastElementChild.hidden;
+      return;
+    }
+    if (action === 'rename') {
+      const field = document.createElement('input');
+      field.value = chat.title;
+      field.maxLength = 80;
+      btn.closest('.chat-row').firstElementChild.replaceWith(field);
+      field.select();
+      field.onblur = () => {
+        chat.title = field.value.trim() || chat.title;
+        persistChat(chat.id, chat);
+        updateChatBar();
+      };
+      field.onkeydown = e => {
+        if (e.key === 'Escape') field.value = chat.title;
+        if (['Escape', 'Enter'].includes(e.key)) field.blur();
+      };
+      return;
+    }
+    if (action === 'delete') {
+      if (running.has(chat.id)) return showToast('请先停止这段对话的任务');
+      if (!confirm(chat.turns.some(t => t.review) ? '删除对话和其中的待审修改？' : '删除这段本地对话？')) return;
+      if (editingReview?.chat === chat) closeReview();
+      if (chat === currentChat) openChat();
+      chats.delete(chat.id);
+      persistChat(chat.id);
+    } else {
+      chat.pinned = !chat.pinned;
+      persistChat(chat.id, chat);
+    }
+    renderHistory();
+  };
+  $('btnChatExpand').onclick = () => {
+    if (state.activePageTab !== 'chat') return openWorkspacePageTab('chat');
+    unmountWorkspacePageTab();
+    toggleAi(true);
+  };
+  $('autoMemory').onchange = savePreferences;
+  $('saveMemory').onclick = () => {
+    memory = $('memoryText').value.trim();
+    savePreferences();
+    showToast('工作区记忆已更新');
+  };
+  $('btnChatLimits').onclick = () => {
+    closeAgentPopover();
+    closeComposerMenu();
+    $('chatLimits').hidden = !$('chatLimits').hidden;
+    if (!$('chatLimits').hidden) refreshLimits();
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#btnChatLimits, #chatLimits')) $('chatLimits').hidden = true;
+    document.querySelectorAll('.reply-more:not([hidden])').forEach(menu => {
+      if (!menu.previousElementSibling.contains(e.target)) menu.hidden = true;
+    });
   });
-  $('btnCloseAi').addEventListener('click', () => toggleAi(false));
+  const popupObserver = new MutationObserver(() => syncBrowserViewportBounds());
+  popupObserver.observe($('chatLimits'), { attributeFilter: ['hidden'] });
+  popupObserver.observe($('filePreview'), { attributeFilter: ['open'] });
+  $('btnCloseAi').onclick = () => {
+    if (state.activePageTab === 'chat') closeDocTab('page:chat');
+    else toggleAi(false);
+  };
   $('btnToggleProps')?.addEventListener('click', () => {
     state.propsOpen = !state.propsOpen;
     renderStatusControl();
   });
-  $('btnComposerAttach')?.addEventListener('click', (e) => {
+  $('btnComposerAttach').onclick = e => {
     e.stopPropagation();
-    if (state.composerMenu.open && state.composerMenu.kind === 'mention') closeComposerMenu();
-    else openComposerMenu('mention', '', -1);
+    if (state.composerMenu.kind === 'attach') closeComposerMenu();
+    else openComposerMenu('attach', '');
+  };
+  $('chatFiles').onchange = e => {
+    attachFiles(e.target.files);
+    e.target.value = '';
+  };
+  $('aiInput').addEventListener('paste', e => {
+    if (e.clipboardData.files.length) {
+      e.preventDefault();
+      attachFiles(e.clipboardData.files);
+    }
   });
+  $('aiDrawer').addEventListener('dragover', e => {
+    if (state.draggingSlug || e.dataTransfer.types.includes('Files')) e.preventDefault();
+  });
+  $('aiDrawer').addEventListener('drop', e => {
+    if (state.draggingSlug || e.dataTransfer.files.length) e.preventDefault();
+    if (e.dataTransfer.files.length) return attachFiles(e.dataTransfer.files);
+    const article = state.articles.find(a => a.slug === state.draggingSlug);
+    if (article && !state.attachedRefs.some(r => r.id === article.slug)) {
+      state.attachedRefs.push({ type: 'article', id: article.slug, label: article.title });
+      renderAttachedRefs();
+    }
+  });
+  $('aiDrawer').addEventListener('click', e => {
+    const btn = e.target.closest('[data-image]');
+    if (!btn) return;
+    $('filePreview').querySelector('img').src = btn.dataset.image;
+    $('filePreview').showModal();
+  });
+  $('filePreview').onclick = () => $('filePreview').close();
   $('btnAgentPicker')?.addEventListener('click', (e) => {
     e.stopPropagation();
     closeComposerMenu();
+    $('chatLimits').hidden = true;
     const pop = $('agentPopover');
     if (!pop) return;
     const nextOpen = pop.hidden;
@@ -4441,14 +5022,14 @@ function bindEvents() {
 
   $('aiForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    if (state.agentStreaming) {
-      state.agentAbortCtrl?.abort();
-      return;
+    submitMessage();
+  });
+  $('btnAiSend').addEventListener('click', e => {
+    const run = running.get(currentChat?.id);
+    if (run) {
+      e.preventDefault();
+      run.abort.abort();
     }
-    const prompt = $('aiInput').value.trim();
-    if (!prompt) return;
-    $('aiInput').value = '';
-    runAgentChat(prompt);
   });
   $('aiInput').addEventListener('input', () => {
     const input = $('aiInput');
@@ -4495,7 +5076,7 @@ function bindEvents() {
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      $('aiForm').requestSubmit();
+      submitMessage(e.ctrlKey || e.metaKey);
     }
   });
 
@@ -4514,7 +5095,20 @@ function bindEvents() {
 
   window.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      const text = liveEditor?.hasFocus() && window.getSelection()?.toString().trim();
+      if (!text || !state.activeSlug || state.isFixture) return openPalette();
+      if (currentChat && currentChat.slug !== state.activeSlug) openChat();
+      showHistory(false);
+      state.attachedRefs = state.attachedRefs.filter(ref => ref.type !== 'selection');
+      detached = false;
+      updateChatBar();
+      state.attachedRefs.push({ type: 'selection', id: state.activeSlug, label: '选文 · ' + text.slice(0, 16), text });
+      renderAttachedRefs();
+      toggleAi(true);
+      return;
+    }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'j') { e.preventDefault(); toggleAi(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveArticle(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); switchView('write'); toggleEditorMode(); return; }
@@ -4527,7 +5121,8 @@ function bindEvents() {
       return;
     }
     if (e.key === 'Escape') {
-      if (state.composerMenu.open) closeComposerMenu();
+      if (!$('chatLimits').hidden) $('chatLimits').hidden = true;
+      else if (state.composerMenu.open) closeComposerMenu();
       else if ($('agentPopover') && !$('agentPopover').hidden) closeAgentPopover();
       else if ($('statusMenu') && !$('statusMenu').hidden) closeStatusMenu();
       else if (!$('updateMask').hidden) closeUpdateModal();
@@ -4627,4 +5222,4 @@ function initPaneResizers() {
 bindEvents();
 initPaneResizers();
 applySplitLayout();
-Promise.all([loadPlugins(), loadAgents(), loadProtocols(), loadArticles(), loadC7s()]);
+Promise.all([loadPlugins(), loadAgents(), loadProtocols(), loadArticles(), loadC7s(), loadChats()]);

@@ -117,7 +117,7 @@
                     <button class="tl-qbtn" data-launch="page:browser" type="button" title="内置浏览器">
                       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
                     </button>
-                    <button class="tl-qbtn" data-launch="ai" type="button" title="打开 AI 面板">
+                    <button class="tl-qbtn" data-launch="page:chat" type="button" title="打开 AI 对话标签页">
                       <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M2 13h2M20 13h2"/></svg>
                     </button>
                     <button class="tl-qbtn" data-launch="page:radar" type="button" title="热点">
@@ -232,6 +232,7 @@
                     </div>
                   </div>
                 </div>
+                <div id="editReviewBar" role="toolbar" aria-label="审阅稿件修改" hidden></div>
               </div>
               <!-- Embedded Workspace Page Host (Browser / Radar / Calendar / Review / Agents tabs) -->
               <div class="workspace-page-host" id="workspacePageHost" hidden></div>
@@ -242,9 +243,15 @@
               <div class="pane-resizer resizer-left" id="resizerAgent" role="separator" aria-orientation="vertical" title="拖动调整 AI 栏宽度（双击重置）"></div>
               <div class="ai-head">
                 <div class="ai-head-left">
-                  <span class="ai-pane-title">AI</span>
+                  <span class="ai-pane-title" id="chatTitle">AI</span>
                 </div>
                 <div class="ai-head-actions">
+                  <button class="tb-icon" id="btnChatHistory" type="button" title="最近对话" aria-label="最近对话">
+                    <svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h6M12 7v6l4 2"/></svg>
+                  </button>
+                  <button class="tb-icon" id="btnChatExpand" type="button" title="在标签页中打开" aria-label="在标签页中打开">
+                    <svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+                  </button>
                   <button class="tb-icon" id="btnClearAi" type="button" title="新会话" aria-label="新会话">
                     <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
                   </button>
@@ -253,15 +260,24 @@
                   </button>
                 </div>
               </div>
+              <div id="chatHistory" hidden>
+                <input id="chatSearch" type="search" placeholder="搜索对话或稿件" aria-label="搜索对话或稿件" />
+                <div id="chatList"></div>
+              </div>
               <div class="ai-messages" id="aiMessages"></div>
               <form class="ai-composer-wrap" id="aiForm">
                 <div class="composer-menu" id="composerMenu" role="listbox" hidden></div>
+                <div id="chatQueue" hidden></div>
                 <div class="ai-composer">
+                  <span class="chat-pet" aria-hidden="true"><img id="chatMascot" src="/mascot/idle.png" width="44" height="44" alt="" /></span>
+                  <input id="chatFiles" type="file" multiple hidden />
                   <div class="ai-attached" id="aiAttached" hidden></div>
-                  <textarea id="aiInput" rows="2" placeholder="有问题尽管问，@ 或 /"></textarea>
+                  <button type="button" id="chatContext" hidden></button>
+                  <div id="chatQuote" hidden></div>
+                  <textarea id="aiInput" rows="2" placeholder="想写点什么？输入 @ 引用稿件"></textarea>
                   <div class="ai-composer-foot">
                     <div class="ai-foot-left">
-                      <button class="composer-plus" id="btnComposerAttach" type="button" title="引用稿件或规范 (@)" aria-label="添加引用">
+                      <button class="composer-plus" id="btnComposerAttach" type="button" title="添加图片、文件或引用" aria-label="添加附件">
                         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
                       </button>
                       <div class="agent-picker-anchor" id="agentPickerAnchor">
@@ -288,12 +304,15 @@
                         </div>
                       </div>
                     </div>
+                    <button id="btnChatLimits" type="button" title="查看账户额度" aria-label="查看账户额度"></button>
                     <button class="ai-send-btn" id="btnAiSend" type="submit" title="发送 (Enter)" aria-label="发送">
                       <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
                     </button>
                   </div>
                 </div>
               </form>
+              <dialog id="filePreview"><button type="button" aria-label="关闭预览">×</button><img alt="附件预览" /></dialog>
+              <div class="chat-pop" id="chatLimits" hidden></div>
             </aside>
 
             <aside class="preview-pane" id="previewPane" hidden>
@@ -367,6 +386,12 @@
         </header>
         <p class="agents-sub">CDE 采用零配置模式，直接复用本机已登录的智能体与模型（Antigravity / Claude / Codex / Gemini / OpenCode），无需填写 API Key。在写作界面底部可随时切换引擎与具体模型。</p>
         <div class="ledger" id="agentsConfigList"></div>
+        <details class="memory-settings">
+          <summary>工作区记忆</summary>
+          <label><input type="checkbox" id="autoMemory" checked /> 自动记住写作偏好</label>
+          <textarea id="memoryText" maxlength="4000" rows="5" aria-label="已记住的偏好" placeholder="在对话中说「以后请多用短句」，偏好会出现在这里。"></textarea>
+          <button class="ai-act-btn" id="saveMemory" type="button">保存修改</button>
+        </details>
       </section>
 
       <!-- EMBEDDED BROWSER VIEW (Orca-style lightweight tabs + shared platform session) -->
