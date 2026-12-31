@@ -3377,14 +3377,14 @@ function renderUpdateFloat() {
     const kind = info.asset?.kind;
     titleEl.textContent = `CDE v${ver} 已就绪`;
     subEl.textContent = kind === 'portable'
-      ? '新版便携包已完成校验，点击定位文件。'
-      : '已完成 SHA-256 校验，稿件与配置完整保留。';
+      ? '新版本已下载完成，点击定位文件。'
+      : '已下载完成，重启即可更新（稿件与设置不会丢失）。';
     actBtn.textContent = kind === 'portable' ? '定位新版' : (kind === 'dmg' ? '打开安装' : '重启并更新');
   } else {
     titleEl.textContent = `发现新版本 v${ver}`;
     subEl.textContent = info.asset?.size
-      ? `当前 v${info.currentVersion} · 安装包 ${fmtMb(info.asset.size)}`
-      : `当前 v${info.currentVersion}，点击一键下载更新`;
+      ? `当前 v${info.currentVersion} · 约 ${fmtMb(info.asset.size)}`
+      : `当前 v${info.currentVersion}，点击即可更新`;
     actBtn.textContent = info.asset ? '立即更新' : '前往下载';
   }
 
@@ -3431,33 +3431,32 @@ function renderUpdateModal() {
   cancelBtn.textContent = info.status === 'downloading' ? '取消下载' : '关闭';
 
   if (info.status === 'checking') {
-    statusEl.textContent = '正在检查 GitHub Releases 最新版本…';
+    statusEl.textContent = '正在检查新版本…';
     actionBtn.disabled = true;
     actionBtn.textContent = '检查中…';
   } else if (info.status === 'downloading') {
     const pct = info.totalBytes > 0 ? `${info.percent}%（${fmtMb(info.downloadedBytes)} / ${fmtMb(info.totalBytes)}）` : fmtMb(info.downloadedBytes);
-    statusEl.textContent = `正在下载 ${info.asset?.name || '安装包'} · ${pct}`;
+    statusEl.textContent = `正在下载新版本 · ${pct}`;
     progWrap.hidden = false;
     progBar.style.width = `${Math.max(0, Math.min(100, info.percent || 0))}%`;
     actionBtn.disabled = true;
     actionBtn.textContent = '下载中…';
   } else if (info.status === 'downloaded' && info.hasUpdate) {
     const kind = info.asset?.kind;
-    const verifiedTag = info.asset?.sha256 ? '并完成 SHA-256 校验' : '';
     statusEl.textContent = kind === 'portable'
-      ? `v${info.latestVersion} 便携包已下载${verifiedTag}。`
-      : `v${info.latestVersion} 安装包已下载${verifiedTag}（保留原有稿件与配置）。`;
+      ? `v${info.latestVersion} 已下载完成。`
+      : `v${info.latestVersion} 已下载完成，重启后即可使用（稿件与设置不会丢失）。`;
     actionBtn.disabled = false;
-    actionBtn.textContent = kind === 'portable' ? '定位新版文件' : (kind === 'dmg' ? '打开 DMG 安装' : '立即安装并重启');
+    actionBtn.textContent = kind === 'portable' ? '定位新版文件' : (kind === 'dmg' ? '打开安装' : '立即安装并重启');
   } else if (info.status === 'available' && info.hasUpdate) {
     if (info.asset) {
-      statusEl.textContent = `发现新版本 v${info.latestVersion}（${info.asset.name}${info.asset.size ? ` · ${fmtMb(info.asset.size)}` : ''}）。`;
+      statusEl.textContent = `发现新版本 v${info.latestVersion}${info.asset.size ? `（约 ${fmtMb(info.asset.size)}）` : ''}。`;
       actionBtn.disabled = false;
-      actionBtn.textContent = '下载更新';
+      actionBtn.textContent = '立即更新';
     } else {
-      statusEl.textContent = `发现新版本 v${info.latestVersion}，请前往 GitHub Releases 手动下载对应系统安装包。`;
+      statusEl.textContent = `发现新版本 v${info.latestVersion}，请前往下载页面获取对应系统安装包。`;
       actionBtn.disabled = false;
-      actionBtn.textContent = '前往 Releases';
+      actionBtn.textContent = '前往下载';
     }
   } else if (info.status === 'error') {
     statusEl.classList.add('err');
@@ -3469,17 +3468,17 @@ function renderUpdateModal() {
     actionBtn.disabled = false;
     actionBtn.textContent = '重新检查';
   } else {
-    statusEl.textContent = '点击检查 GitHub Releases 最新桌面版本。';
+    statusEl.textContent = '点击检查是否有新版本。';
     actionBtn.disabled = false;
     actionBtn.textContent = '检查更新';
   }
 
   if (info.notes && info.hasUpdate) {
-    notesEl.textContent = info.notes;
+    notesEl.innerHTML = renderSafeMarkdown(info.notes);
     notesEl.hidden = false;
   } else {
     notesEl.hidden = true;
-    notesEl.textContent = '';
+    notesEl.innerHTML = '';
   }
 }
 

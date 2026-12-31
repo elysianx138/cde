@@ -59,10 +59,43 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Publish GitHub Release
+      - name: Extract creator-friendly release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const tag = (process.env.TAG || "").trim();
+            if (!tag || !fs.existsSync("CHANGELOG.md")) process.exit(0);
+            const md = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+            const sections = md.split(/^##\s+/m).slice(1);
+            const hit = sections.find((s) => s.startsWith(tag + "\n") || s.trim() === tag);
+            if (hit) {
+              const body = hit.slice(tag.length).trim();
+              if (body) fs.writeFileSync("release-notes.md", body + "\n", "utf8");
+            }
+          '
+          if [ -s release-notes.md ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish GitHub Release (from CHANGELOG.md)
+        if: steps.notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: |
+            artifacts/cde-windows/*.exe
+            artifacts/cde-macos/*.dmg
+      - name: Publish GitHub Release (auto fallback)
+        if: steps.notes.outputs.has_notes != 'true'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
