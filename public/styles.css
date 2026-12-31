@@ -2862,19 +2862,28 @@ body.resizing * {
 }
 .upd-notes {
   margin: 0;
-  padding: 10px 12px;
-  max-height: 220px;
+  padding: 12px 14px;
+  max-height: 240px;
   overflow-y: auto;
-  background: var(--chrome);
+  background: var(--surface-alt);
   border: 1px solid var(--line-soft);
-  border-radius: 6px;
+  border-radius: 8px;
   font-family: var(--font);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.65;
   color: var(--t2);
-  white-space: pre-wrap;
   word-break: break-word;
 }
+.upd-notes h1, .upd-notes h2, .upd-notes h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.upd-notes p { margin: 0 0 6px; }
+.upd-notes ul, .upd-notes ol { margin: 0; padding-left: 18px; }
+.upd-notes li { margin: 4px 0; }
+.upd-notes strong { color: var(--t1); font-weight: 600; }
 .upd-notes[hidden] { display: none; }
 .pub-foot-left a.pub-link-btn { text-decoration: none; }
 .pub-foot-left a.pub-link-btn:hover { text-decoration: underline; }
