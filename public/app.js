@@ -2,7 +2,7 @@ import { buildCosePayload, createCoseBridge, extractPlainDesc, safeExternalUrl, 
 import { createCodeMirrorEditor } from './vendor/cm6-editor.js';
 import { computeLineDiff, renderSafeMarkdown } from './vendor/oss-kit.js';
 import { checkProtocolConformance, compileForProtocol, formatProtocolSummary } from './protocol-compiler.js';
-import { assetUrl, parseMarkdownAst } from './publish.js';
+import { parseMarkdownAst } from './publish.js';
 
 const VIEWS = ['write', 'radar', 'calendar', 'review', 'plugins', 'agents', 'browser', 'profile'];
 const HEAT_COLORS = ['#eff2f5', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
@@ -38,13 +38,32 @@ function loadCollapsedFolders() {
   return new Set();
 }
 
+function loadOpenTabs() {
+  try {
+    const raw = localStorage.getItem('cde.openTabs');
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return arr.map(String).filter(Boolean);
+    }
+  } catch { /* ignore */ }
+  return [];
+}
+
+function saveOpenTabs() {
+  try {
+    localStorage.setItem('cde.openTabs', JSON.stringify(state.openTabs));
+  } catch { /* ignore */ }
+}
+
 const state = {
   view: 'write',
   articles: [],
   folders: [],
-  vaultName: 'articles',
+  vaultName: 'Vault',
   vaultRoot: '',
   collapsedFolders: loadCollapsedFolders(),
+  openTabs: loadOpenTabs(),
+  propsOpen: false,
   newArticleFolder: '',
   folderModal: { mode: 'create', parent: '', targetPath: '' },
   draggingSlug: null,
@@ -74,7 +93,6 @@ const state = {
   agentHistory: [],
   agentModelsLoading: new Set(),
   agentOpen: localStorage.getItem('cde.agentOpen') !== 'false',
-  agentSide: localStorage.getItem('cde.agentSide') === 'left' ? 'left' : 'right',
   agentProviderFilter: '',
   agentStreaming: false,
   agentAbortCtrl: null,
@@ -1110,8 +1128,10 @@ function updateStatusBar() {
 
   if ($('crumbPath')) {
     const slugPath = state.isFixture
-      ? 'fixtures / kitchen-sink.md'
-      : (state.activeSlug ? `${state.vaultName || 'articles'} / ${state.activeSlug.split('/').join(' / ')}` : (state.vaultName || 'articles'));
+      ? 'fixtures / kitchen-sink'
+      : (state.activeSlug
+        ? `${state.vaultName || 'Vault'} / ${state.activeSlug.replace(/\.md$/i, '').split('/').join(' / ')}`
+        : (state.vaultName || 'Vault'));
     $('crumbPath').textContent = slugPath;
   }
   if ($('crumbMeta')) {
@@ -1320,21 +1340,53 @@ function formatPublishedTooltip(published) {
 }
 
 function renderStatusControl() {
+  const propsWrap = $('docProps');
   const wrap = $('statusWrap');
   if (!wrap) return;
+  const titleEl = $('titleInput');
+  if (titleEl) {
+    titleEl.disabled = !state.activeSlug && !state.isFixture;
+    titleEl.placeholder = state.activeSlug || state.isFixture ? '未命名稿件' : '选择或新建一篇稿件';
+  }
   if (!state.activeSlug || state.isFixture) {
-    wrap.hidden = true;
+    if (propsWrap) propsWrap.hidden = true;
     closeStatusMenu();
     return;
   }
-  wrap.hidden = false;
+  if (propsWrap) {
+    propsWrap.hidden = false;
+    propsWrap.classList.toggle('open', state.propsOpen);
+    const body = $('propsBody');
+    if (body) body.hidden = !state.propsOpen;
+    $('btnToggleProps')?.setAttribute('aria-expanded', String(state.propsOpen));
+  }
   const st = state.activeStatus || 'draft';
-  $('statusPillLabel').textContent = STATUS_LABELS[st] || '草稿';
+  const stLabel = STATUS_LABELS[st] || '草稿';
+  $('statusPillLabel').textContent = stLabel;
   const dot = $('statusPillDot');
   dot.className = `st-dot ${st === 'ready' ? 'ready' : st === 'archived' ? 'archived' : ''}`;
   document.querySelectorAll('.status-opt[data-set-status]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.setStatus === st);
   });
+
+  const pubEntries = Object.entries(state.activePublished || {});
+  if ($('propsSummary')) {
+    $('propsSummary').textContent = pubEntries.length
+      ? `${stLabel} · 已发 ${pubEntries.length} 平台`
+      : stLabel;
+  }
+  if ($('propsPubList')) {
+    if (!pubEntries.length) {
+      $('propsPubList').innerHTML = '<span class="prop-empty">未分发</span>';
+    } else {
+      const nameMap = new Map(state.protocols.map((p) => [p.id, p.name]));
+      $('propsPubList').innerHTML = pubEntries.map(([pid, dt]) => {
+        const label = nameMap.get(pid) || pid;
+        const suffix = dt && dt !== 'true' ? ` · ${dt}` : '';
+        return `<span class="prop-chip">${esc(label)}${esc(suffix)}</span>`;
+      }).join('');
+    }
+  }
 }
 
 function closeStatusMenu() {
@@ -1360,6 +1412,7 @@ async function setArticleStatus(nextStatus) {
     if (state.activeSlug === targetSlug) {
       state.activeStatus = data.article?.status || nextStatus;
       renderStatusControl();
+      renderDocTabs();
     }
     await loadArticles();
     showToast(`已标记为「${STATUS_LABELS[nextStatus] || nextStatus}」`);
@@ -1380,6 +1433,7 @@ async function recordPublishedPlatforms(slug, platformIds) {
     const data = await resp.json();
     if (state.activeSlug === slug && data.article?.published) {
       state.activePublished = data.article.published;
+      renderStatusControl();
     }
     await loadArticles();
   } catch { /* best-effort ledger write-back */ }
@@ -1388,35 +1442,134 @@ async function recordPublishedPlatforms(slug, platformIds) {
 function renderArticleRowHtml(a, depth, { showFolder = false } = {}) {
   const active = a.slug === state.activeSlug ? 'active' : '';
   const dotCls = a.status === 'archived' || a.status === 'published' ? 'archived' : a.status === 'ready' ? 'ready' : '';
-  const thumbHtml = a.cover
-    ? `<span class="tree-thumb"><img src="${esc(assetUrl(a.slug, a.cover))}" alt="" loading="lazy" /></span>`
-    : '';
   const folderTag = showFolder && a.folder
     ? `<span class="row-folder-tag" title="${esc(a.folder)}">${esc(a.folder.split('/').pop())}</span>`
     : '';
-  const imgMeta = a.imagesCount > 0 ? `<span>·</span><span>${a.imagesCount} 图</span>` : '';
   const pubCount = a.publishedCount || Object.keys(a.published || {}).length;
   const pubBadge = pubCount > 0
     ? `<span class="row-pub-badge" title="已分发：${esc(formatPublishedTooltip(a.published))}">已发 ${pubCount}</span>`
     : '';
+  const tipParts = [`${fmtNum(a.wordCount || 0)} 字`, a.updatedAt ? a.updatedAt.slice(0, 10) : ''];
+  if (pubCount > 0) tipParts.push(`已发：${formatPublishedTooltip(a.published)}`);
   return `
-    <button class="tree-file ${active}" style="--depth:${depth}" data-slug="${esc(a.slug)}" draggable="true" type="button">
-      <div class="row-body">
-        <div class="row-head">
-          <i class="st-dot ${dotCls}"></i>
-          <span class="row-title">${esc(a.title)}</span>
-          ${pubBadge}
-        </div>
-        <div class="row-meta">
-          ${folderTag}
-          <span>${fmtNum(a.wordCount || 0)} 字</span>
-          ${imgMeta}
-          <span>·</span>
-          <span>${a.updatedAt.slice(5, 10)}</span>
-        </div>
-      </div>
-      ${thumbHtml}
+    <button class="tree-file ${active}" style="--depth:${depth}" data-slug="${esc(a.slug)}" draggable="true" type="button" title="${esc(tipParts.filter(Boolean).join(' · '))}">
+      <i class="st-dot ${dotCls}"></i>
+      <span class="row-title">${esc(a.title)}</span>
+      ${folderTag}
+      ${pubBadge}
     </button>`;
+}
+
+const TAB_CLOSE_SVG = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+
+function renderDocTabs() {
+  const box = $('docTabs');
+  if (!box) return;
+  const artMap = new Map(state.articles.map((a) => [a.slug, a]));
+  const tabsHtml = state.openTabs.map((slug) => {
+    const art = artMap.get(slug);
+    const isActive = !state.isFixture && slug === state.activeSlug;
+    const title = isActive && $('titleInput')?.value?.trim()
+      ? $('titleInput').value.trim()
+      : (art?.title || slug.split('/').pop().replace(/\.md$/i, ''));
+    const st = isActive ? state.activeStatus : (art?.status || 'draft');
+    const dotCls = st === 'archived' || st === 'published' ? 'archived' : st === 'ready' ? 'ready' : '';
+    return `
+      <div class="doc-tab ${isActive ? 'active' : ''}" data-tab-slug="${esc(slug)}" role="tab" aria-selected="${isActive}" tabindex="0" title="${esc(slug.replace(/\.md$/i, ''))}">
+        <i class="st-dot ${dotCls}"></i>
+        <span class="doc-tab-title">${esc(title)}</span>
+        <button class="doc-tab-close" data-close-tab="${esc(slug)}" type="button" title="关闭标签" aria-label="关闭标签">${TAB_CLOSE_SVG}</button>
+      </div>`;
+  }).join('');
+
+  const fixtureTabHtml = state.isFixture
+    ? `<div class="doc-tab active" role="tab" aria-selected="true" title="排版基准稿（只读）"><i class="st-dot ready"></i><span class="doc-tab-title">排版基准稿</span></div>`
+    : '';
+
+  box.innerHTML = tabsHtml + fixtureTabHtml;
+  box.querySelectorAll('.doc-tab[data-tab-slug]').forEach((tabEl) => {
+    const slug = tabEl.dataset.tabSlug;
+    tabEl.addEventListener('click', (e) => {
+      if (e.target.closest('.doc-tab-close')) return;
+      if (slug !== state.activeSlug || state.isFixture) openArticle(slug);
+    });
+    tabEl.addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        closeDocTab(slug);
+      }
+    });
+    tabEl.addEventListener('keydown', (e) => {
+      if (e.target.closest('.doc-tab-close')) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (slug !== state.activeSlug || state.isFixture) openArticle(slug);
+      }
+    });
+  });
+  box.querySelectorAll('.doc-tab-close[data-close-tab]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeDocTab(btn.dataset.closeTab);
+    });
+  });
+  box.querySelector('.doc-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function addOpenTab(slug) {
+  if (!slug) return;
+  if (!state.openTabs.includes(slug)) {
+    state.openTabs.push(slug);
+    saveOpenTabs();
+  }
+  renderDocTabs();
+}
+
+async function closeDocTab(slug) {
+  const idx = state.openTabs.indexOf(slug);
+  if (idx === -1) return;
+  if (state.activeSlug === slug) {
+    await flushPendingSave();
+  }
+  state.openTabs.splice(idx, 1);
+  saveOpenTabs();
+  if (state.activeSlug === slug) {
+    const nextSlug = state.openTabs[idx] || state.openTabs[idx - 1] || null;
+    if (nextSlug) {
+      await openArticle(nextSlug);
+    } else {
+      state.activeSlug = null;
+      state.activeTitle = '';
+      state.activeStatus = 'draft';
+      state.activePublished = {};
+      state.activeManifest = null;
+      $('titleInput').value = '';
+      $('editor').value = '';
+      $('saveState').textContent = '';
+      $('saveState').classList.remove('dirty');
+      if (liveEditor) liveEditor.setValue('', { slug: null, manifest: null, assetBaseUrl: null });
+      renderStatusControl();
+      renderSheetList();
+      renderDocTabs();
+      renderPreview();
+      updateStatusBar();
+    }
+  } else {
+    renderDocTabs();
+  }
+}
+
+function toggleCollapseAllFolders() {
+  const allPaths = (state.folders || []).map((f) => f.path);
+  if (!allPaths.length) return;
+  const allCollapsed = allPaths.every((p) => state.collapsedFolders.has(p));
+  if (allCollapsed) {
+    state.collapsedFolders.clear();
+  } else {
+    allPaths.forEach((p) => state.collapsedFolders.add(p));
+  }
+  saveCollapsedFolders();
+  renderSheetList();
 }
 
 function buildVaultTree(folders, articles) {
@@ -1843,12 +1996,21 @@ async function loadArticles() {
   const data = await resp.json();
   state.articles = data.articles || [];
   state.folders = data.folders || [];
-  state.vaultName = data.vaultName || 'articles';
+  state.vaultName = data.vaultName || 'Vault';
   state.vaultRoot = data.root || '';
+  const validSlugs = new Set(state.articles.map((a) => a.slug));
+  const prunedTabs = state.openTabs.filter((s) => validSlugs.has(s));
+  if (prunedTabs.length !== state.openTabs.length) {
+    state.openTabs = prunedTabs;
+    saveOpenTabs();
+  }
   renderSheetList();
+  renderDocTabs();
   if (state.view === 'profile') renderProfile();
   if (!state.activeSlug && !state.isFixture && state.articles.length) {
-    const first = state.articles.find((a) => a.status !== 'archived') || state.articles[0];
+    const first = (state.openTabs[0] && state.articles.find((a) => a.slug === state.openTabs[0]))
+      || state.articles.find((a) => a.status !== 'archived')
+      || state.articles[0];
     await openArticle(first.slug);
   }
 }
@@ -1863,6 +2025,7 @@ async function loadProtocols() {
     state.protocols = [];
   }
   renderPreviewControls();
+  renderStatusControl();
   renderPreview();
   if (state.publish.open) renderPublishModal();
   if (state.view === 'browser') renderBrowserView();
@@ -1926,6 +2089,7 @@ async function openArticle(slug) {
     liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
   }
   syncEditorHighlight();
+  addOpenTab(state.activeSlug);
   renderSheetList();
   if (state.view === 'profile') renderProfile();
   renderPreview();
@@ -1956,6 +2120,7 @@ async function openAcidTestFixture() {
     }
     syncEditorHighlight();
     renderSheetList();
+    renderDocTabs();
     switchView('write');
     togglePreview(true);
     updateStatusBar();
@@ -2007,6 +2172,7 @@ function scheduleSave() {
     $('saveState').textContent = '基准样本（只读）';
     return;
   }
+  if (!state.activeSlug) return;
   $('saveState').textContent = '未保存';
   $('saveState').classList.add('dirty');
   clearTimeout(state.saveTimer);
@@ -2124,12 +2290,17 @@ async function submitFolderModal(e) {
       }
       state.collapsedFolders = nextCollapsed;
       saveCollapsedFolders();
+      state.openTabs = state.openTabs.map((s) => (
+        s.startsWith(`${targetPath}/`) ? nextPath + s.slice(targetPath.length) : s
+      ));
+      saveOpenTabs();
       if (affectsActive) {
         state.activeSlug = nextPath + state.activeSlug.slice(targetPath.length);
         if (liveEditor) {
           liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
         }
         renderPreview();
+        updateStatusBar();
       }
       await loadArticles();
       showToast('已重命名文件夹');
@@ -2186,12 +2357,17 @@ async function moveArticleToFolder(slug, targetFolder) {
       state.collapsedFolders.delete(targetFolder);
       saveCollapsedFolders();
     }
+    if (data.newSlug) {
+      state.openTabs = state.openTabs.map((s) => (s === slug ? data.newSlug : s));
+      saveOpenTabs();
+    }
     if (state.activeSlug === slug && data.newSlug) {
       state.activeSlug = data.newSlug;
       if (liveEditor) {
         liveEditor.setValue($('editor').value, { slug: state.activeSlug, manifest: state.activeManifest, assetBaseUrl: null });
       }
       renderPreview();
+      updateStatusBar();
     }
     await loadArticles();
     showToast(targetFolder ? `已移至「${targetFolder}」` : '已移至根目录');
@@ -2212,7 +2388,6 @@ function applySplitLayout() {
 
   split.classList.toggle('with-preview', showPreview);
   split.classList.toggle('with-agent', showAgent);
-  split.classList.toggle('agent-left', showAgent && state.agentSide === 'left');
 
   $('btnTogglePreview')?.classList.toggle('on', showPreview);
   $('btnToggleAgent')?.classList.toggle('on', showAgent);
@@ -2236,12 +2411,6 @@ function toggleAi(force) {
     if (!state.agents.length) loadAgents();
     $('aiInput')?.focus();
   }
-}
-
-function swapAgentSide() {
-  state.agentSide = state.agentSide === 'left' ? 'right' : 'left';
-  try { localStorage.setItem('cde.agentSide', state.agentSide); } catch { /* ignore */ }
-  applySplitLayout();
 }
 
 /* Zed Command Palette */
@@ -3731,8 +3900,11 @@ function bindEvents() {
     renderAttachedRefs();
     $('aiInput')?.focus();
   });
-  $('btnSwapAgentInner')?.addEventListener('click', swapAgentSide);
   $('btnCloseAi').addEventListener('click', () => toggleAi(false));
+  $('btnToggleProps')?.addEventListener('click', () => {
+    state.propsOpen = !state.propsOpen;
+    renderStatusControl();
+  });
   $('btnComposerAttach')?.addEventListener('click', (e) => {
     e.stopPropagation();
     if (state.composerMenu.open && state.composerMenu.kind === 'mention') closeComposerMenu();
@@ -3766,6 +3938,8 @@ function bindEvents() {
 
   $('btnNewFolder')?.addEventListener('click', () => openFolderModal({ mode: 'create', parent: '' }));
   $('btnNewArticle').addEventListener('click', () => createArticle(''));
+  $('btnNewTab')?.addEventListener('click', () => createArticle(''));
+  $('btnCollapseAll')?.addEventListener('click', toggleCollapseAllFolders);
   $('btnChooseVault')?.addEventListener('click', () => desktopBridge?.chooseWorkspace?.());
   $('sheetList').addEventListener('dragover', (e) => {
     if (!state.draggingSlug) return;
@@ -3807,11 +3981,13 @@ function bindEvents() {
     state.previewPlatform = e.target.value;
     localStorage.setItem('cde.previewPlatform', state.previewPlatform);
     renderPreviewControls();
+  renderStatusControl();
     renderPreview();
   });
   $('btnAcidTest').addEventListener('click', openAcidTestFixture);
   $('btnCopyPlatform').addEventListener('click', copyForCurrentPlatform);
   renderPreviewControls();
+  renderStatusControl();
   $('btnReloadRadar').addEventListener('click', loadPlugins);
   $('btnRefreshReview').addEventListener('click', loadC7s);
   $('btnRefreshPlugins').addEventListener('click', loadPlugins);
@@ -3864,7 +4040,7 @@ function bindEvents() {
       liveEditor?.focusEnd();
     }
   });
-  $('titleInput').addEventListener('input', () => { renderPreview(); updateStatusBar(); scheduleSave(); });
+  $('titleInput').addEventListener('input', () => { renderDocTabs(); renderPreview(); updateStatusBar(); scheduleSave(); });
   $('editor').addEventListener('input', () => { syncEditorHighlight(); renderPreview(); updateStatusBar(); scheduleSave(); });
 
   $('btnCopyMd').addEventListener('click', async () => {
@@ -4079,7 +4255,7 @@ function initPaneResizers() {
   bindResizer($('resizerList'), {
     cssVar: '--list-w',
     storageKey: 'cde.listWidth',
-    defaultW: 268,
+    defaultW: 244,
     minW: 180,
     maxW: 480,
     getSide: () => 'left',
@@ -4095,10 +4271,10 @@ function initPaneResizers() {
   bindResizer($('resizerAgent'), {
     cssVar: '--agent-w',
     storageKey: 'cde.agentWidth',
-    defaultW: 372,
+    defaultW: 340,
     minW: 280,
-    maxW: 640,
-    getSide: () => (state.agentSide === 'left' ? 'left' : 'right'),
+    maxW: 600,
+    getSide: () => 'right',
   });
 }
 

@@ -57,11 +57,14 @@
               <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
               <input id="articleSearch" type="search" placeholder="搜索稿件…" />
             </div>
+            <button class="tb-icon" id="btnNewArticle" type="button" title="新建稿件" aria-label="新建稿件">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
             <button class="tb-icon" id="btnNewFolder" type="button" title="新建文件夹" aria-label="新建文件夹">
               <svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6M9 13h6"/></svg>
             </button>
-            <button class="tb-icon" id="btnNewArticle" type="button" title="新建稿件" aria-label="新建稿件">
-              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <button class="tb-icon" id="btnCollapseAll" type="button" title="折叠全部文件夹" aria-label="折叠全部文件夹">
+              <svg viewBox="0 0 24 24"><path d="m7 15 5-5 5 5"/><path d="m7 9 5-5 5 5"/></svg>
             </button>
           </div>
           <div class="smart-views" id="smartViews" role="tablist" aria-label="智能视图">
@@ -82,7 +85,7 @@
           <div class="vault-foot" id="vaultFoot">
             <span class="vault-name" id="vaultName" title="当前本地仓库">
               <svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9L9.6 3.9A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-              <span id="vaultNameText">articles</span>
+              <span id="vaultNameText">Vault</span>
             </span>
             <button class="vault-switch" id="btnChooseVault" type="button" hidden>切换仓库</button>
           </div>
@@ -90,53 +93,32 @@
         </aside>
 
         <main class="editor-main">
-          <header class="editor-bar">
-            <div class="eb-left">
-              <button class="tb-icon" id="btnToggleSheets" type="button" title="收起/展开列表 (Ctrl+B)" aria-label="收起列表">
+          <!-- Obsidian / Cursor style Multi-Tab Bar -->
+          <header class="tab-bar">
+            <div class="tab-bar-left">
+              <button class="tb-icon" id="btnToggleSheets" type="button" title="收起/展开文件树 (Ctrl+B)" aria-label="收起文件树">
                 <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
               </button>
-              <input class="eb-title" id="titleInput" type="text" placeholder="未命名稿件" />
-              <div class="status-wrap" id="statusWrap" hidden>
-                <button class="status-pill" id="btnArticleStatus" type="button" aria-haspopup="menu" aria-expanded="false" title="切换稿件状态">
-                  <i class="st-dot" id="statusPillDot"></i>
-                  <span id="statusPillLabel">草稿</span>
-                  <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-                <div class="status-menu" id="statusMenu" role="menu" hidden>
-                  <button class="status-opt" data-set-status="draft" type="button" role="menuitem">
-                    <i class="st-dot"></i>
-                    <span>写作中</span>
-                    <small>草稿</small>
-                  </button>
-                  <button class="status-opt" data-set-status="ready" type="button" role="menuitem">
-                    <i class="st-dot ready"></i>
-                    <span>待发</span>
-                    <small>已定稿</small>
-                  </button>
-                  <button class="status-opt" data-set-status="archived" type="button" role="menuitem">
-                    <i class="st-dot archived"></i>
-                    <span>已归档</span>
-                    <small>移出活跃</small>
-                  </button>
-                </div>
-              </div>
-              <span class="save-dot" id="saveState" title="保存状态">已保存</span>
+              <div class="doc-tabs" id="docTabs" role="tablist" aria-label="打开的稿件"></div>
+              <button class="tab-add-btn" id="btnNewTab" type="button" title="新建稿件" aria-label="新建稿件">
+                <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
             </div>
-            <div class="eb-right">
-              <button class="tb-btn on" id="btnEditorMode" type="button" title="切换实时预览 / 源码 (Ctrl+E)">
+            <div class="tab-bar-right">
+              <button class="tb-ghost-btn on" id="btnEditorMode" type="button" title="切换实时预览 / 源码 (Ctrl+E)">
                 <span id="editorModeLabel">实时</span>
               </button>
-              <button class="tb-btn on" id="btnToggleAgent" type="button" title="展开 / 收起 AI 面板 (Ctrl+J)">
-                <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M2 13h2M20 13h2"/></svg>
-                <span>AI</span>
-              </button>
-              <button class="tb-btn" id="btnTogglePreview" type="button" title="多平台预览 (Ctrl+P)">
+              <button class="tb-ghost-btn" id="btnTogglePreview" type="button" title="多平台预览 (Ctrl+P)">
                 <svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
                 <span>预览</span>
               </button>
-              <button class="tb-btn" id="btnCopyMd" type="button" title="复制 Markdown">
+              <button class="tb-ghost-btn" id="btnCopyMd" type="button" title="复制 Markdown">
                 <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 <span>复制</span>
+              </button>
+              <button class="tb-ghost-btn on" id="btnToggleAgent" type="button" title="展开 / 收起 AI 面板 (Ctrl+J)">
+                <svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/><path d="M2 13h2M20 13h2"/></svg>
+                <span>AI</span>
               </button>
               <button class="tb-btn primary" id="btnOpenDoocs" type="button">
                 <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
@@ -148,36 +130,80 @@
           <div class="editor-split with-agent" id="editorSplit">
             <div class="editor-col">
               <div class="doc-crumb" id="docCrumb">
-                <span class="crumb-path" id="crumbPath">articles</span>
+                <div class="crumb-left">
+                  <span class="crumb-path" id="crumbPath">Vault</span>
+                  <span class="save-dot" id="saveState" title="保存状态">已保存</span>
+                </div>
                 <span class="crumb-meta" id="crumbMeta">0 字</span>
               </div>
               <div class="md-scroll" id="mdScroll">
-                <div class="lp-editor" id="liveEditor"></div>
-                <div class="md-inner" id="sourceEditor" hidden>
-                  <pre class="md-highlight" id="mdHighlight" aria-hidden="true"></pre>
-                  <textarea
-                    class="md-input"
-                    id="editor"
-                    spellcheck="false"
-                    placeholder="在这里开始写作…"
-                  ></textarea>
+                <div class="doc-paper" id="docPaper">
+                  <input class="doc-title-input" id="titleInput" type="text" placeholder="未命名稿件" />
+                  <!-- Obsidian-style Collapsible Properties Strip -->
+                  <div class="doc-props" id="docProps" hidden>
+                    <button class="props-toggle" id="btnToggleProps" type="button" aria-expanded="false">
+                      <svg class="props-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+                      <span>属性</span>
+                      <span class="props-summary" id="propsSummary">草稿</span>
+                    </button>
+                    <div class="props-body" id="propsBody" hidden>
+                      <div class="prop-row">
+                        <span class="prop-key">状态</span>
+                        <div class="status-wrap" id="statusWrap">
+                          <button class="status-pill" id="btnArticleStatus" type="button" aria-haspopup="menu" aria-expanded="false" title="切换稿件状态">
+                            <i class="st-dot" id="statusPillDot"></i>
+                            <span id="statusPillLabel">草稿</span>
+                            <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                          </button>
+                          <div class="status-menu" id="statusMenu" role="menu" hidden>
+                            <button class="status-opt" data-set-status="draft" type="button" role="menuitem">
+                              <i class="st-dot"></i>
+                              <span>写作中</span>
+                              <small>草稿</small>
+                            </button>
+                            <button class="status-opt" data-set-status="ready" type="button" role="menuitem">
+                              <i class="st-dot ready"></i>
+                              <span>待发</span>
+                              <small>已定稿</small>
+                            </button>
+                            <button class="status-opt" data-set-status="archived" type="button" role="menuitem">
+                              <i class="st-dot archived"></i>
+                              <span>已归档</span>
+                              <small>移出活跃</small>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="prop-row">
+                        <span class="prop-key">分发</span>
+                        <div class="props-pub-list" id="propsPubList"><span class="prop-empty">未分发</span></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="lp-editor" id="liveEditor"></div>
+                  <div class="md-inner" id="sourceEditor" hidden>
+                    <pre class="md-highlight" id="mdHighlight" aria-hidden="true"></pre>
+                    <textarea
+                      class="md-input"
+                      id="editor"
+                      spellcheck="false"
+                      placeholder="在这里开始写作…"
+                    ></textarea>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- Docked Split-Canvas AI Pane (Zero-Chrome IDE craft, swappable left/right) -->
+            <!-- Lightweight Right AI Sidebar (Cursor style, collapsible) -->
             <aside class="ai-pane" id="aiDrawer" aria-label="AI 面板">
               <div class="pane-resizer resizer-left" id="resizerAgent" role="separator" aria-orientation="vertical" title="拖动调整 AI 栏宽度（双击重置）"></div>
               <div class="ai-head">
                 <div class="ai-head-left">
-                  <span class="ai-pane-title">会话</span>
+                  <span class="ai-pane-title">AI</span>
                 </div>
                 <div class="ai-head-actions">
                   <button class="tb-icon" id="btnClearAi" type="button" title="新会话" aria-label="新会话">
                     <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-                  </button>
-                  <button class="tb-icon" id="btnSwapAgentInner" type="button" title="互换编辑器与 AI 位置" aria-label="互换位置">
-                    <svg viewBox="0 0 24 24"><path d="m7 16-4-4 4-4"/><path d="M3 12h18"/><path d="m17 8 4 4-4 4"/></svg>
                   </button>
                   <button class="tb-icon" id="btnCloseAi" type="button" title="收起 AI 栏 (Ctrl+J)" aria-label="收起">
                     <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
