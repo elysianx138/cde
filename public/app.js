@@ -3378,7 +3378,7 @@ function renderUpdateFloat() {
     titleEl.textContent = `CDE v${ver} 已就绪`;
     subEl.textContent = kind === 'portable'
       ? '新版本已下载完成，点击定位文件。'
-      : '已下载完成，重启即可更新（稿件与设置不会丢失）。';
+      : '已下载完成，重启即可更新。';
     actBtn.textContent = kind === 'portable' ? '定位新版' : (kind === 'dmg' ? '打开安装' : '重启并更新');
   } else {
     titleEl.textContent = `发现新版本 v${ver}`;
@@ -3445,7 +3445,7 @@ function renderUpdateModal() {
     const kind = info.asset?.kind;
     statusEl.textContent = kind === 'portable'
       ? `v${info.latestVersion} 已下载完成。`
-      : `v${info.latestVersion} 已下载完成，重启后即可使用（稿件与设置不会丢失）。`;
+      : `v${info.latestVersion} 已下载完成，重启后即可使用。`;
     actionBtn.disabled = false;
     actionBtn.textContent = kind === 'portable' ? '定位新版文件' : (kind === 'dmg' ? '打开安装' : '立即安装并重启');
   } else if (info.status === 'available' && info.hasUpdate) {
