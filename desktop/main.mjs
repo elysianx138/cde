@@ -25,27 +25,10 @@ const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 const MAX_STDERR_CHARS = 8192;
 
-function resolveVaultArticlesDir(workspaceRoot) {
-  if (!workspaceRoot) return '';
-  const legacyArticles = path.join(workspaceRoot, 'articles');
-  if (fs.existsSync(legacyArticles)) return legacyArticles;
-  try {
-    if (fs.existsSync(workspaceRoot)) {
-      const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true });
-      const looksLikeVault = entries.some(
-        (e) => (e.isDirectory() && e.name === '.obsidian')
-          || (e.isFile() && !e.name.startsWith('.') && e.name.toLowerCase().endsWith('.md')),
-      );
-      if (looksLikeVault) return workspaceRoot;
-    }
-  } catch { /* fall back to legacyArticles */ }
-  return legacyArticles;
-}
-
 const publisher = createDesktopPublisher({
   protocolsDir: PROTOCOLS_DIR,
   iconPath: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
-  getArticlesDir: () => resolveVaultArticlesDir(currentWorkspace),
+  getArticlesDir: () => currentWorkspace || '',
   fixturesDir: FIXTURES_DIR,
 });
 
@@ -99,8 +82,8 @@ function resolveInitialWorkspace() {
   if (cfg.workspaceRoot && fs.existsSync(cfg.workspaceRoot)) {
     return cfg.workspaceRoot;
   }
-  const fallback = path.join(app.getPath('documents'), 'CDE-Workspace');
-  fs.mkdirSync(path.join(fallback, 'articles'), { recursive: true });
+  const fallback = path.join(app.getPath('documents'), 'CDE-Vault');
+  fs.mkdirSync(fallback, { recursive: true });
   return fallback;
 }
 
@@ -320,7 +303,7 @@ async function chooseWorkspace() {
   const seq = ++switchSeq;
   try {
     const opts = {
-      title: '选择 CDE 稿件工作区（包含 articles/ 的目录）',
+      title: '选择 CDE 稿件仓库文件夹',
       defaultPath: currentWorkspace || app.getPath('documents'),
       properties: ['openDirectory', 'createDirectory'],
     };

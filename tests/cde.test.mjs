@@ -123,16 +123,23 @@ function rawRequest(port, method, rawPath, body = null) {
   return new Promise((resolve, reject) => {
     const payload = body === null ? null : JSON.stringify(body);
     const headers = payload === null ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) };
-    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
+      res.on('error', (err) => {
+        err.message = `RES ${method} ${rawPath}: ${err.message}`;
+        reject(err);
+      });
       res.on('end', () => resolve({
         status: res.statusCode,
         headers: res.headers,
         body: Buffer.concat(chunks).toString('utf8'),
       }));
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      err.message = `${method} ${rawPath}: ${err.message}`;
+      reject(err);
+    });
     if (payload !== null) req.write(payload);
     req.end();
   });
@@ -245,19 +252,22 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
   assert.match(src, /process\.env\.CDE_HOST\s*\|\|\s*'127\.0\.0\.1'/, 'default bind host must stay loopback');
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cde-test-'));
-  const articleDir = path.join(tmpRoot, 'articles', 'demo');
-  fs.mkdirSync(articleDir, { recursive: true });
-  fs.writeFileSync(path.join(articleDir, 'article.md'), '# Demo\n', 'utf8');
-  fs.writeFileSync(path.join(articleDir, 'ok.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-  fs.writeFileSync(path.join(articleDir, 'ok.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
-  fs.writeFileSync(path.join(articleDir, 'note.txt'), 'secret-note', 'utf8');
+  const vaultRoot = path.join(tmpRoot, 'vault');
+  const assetsDir = path.join(vaultRoot, 'assets');
+  fs.mkdirSync(assetsDir, { recursive: true });
+  fs.writeFileSync(path.join(vaultRoot, 'demo.md'), '# Demo\n', 'utf8');
+  fs.writeFileSync(path.join(assetsDir, 'ok.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(path.join(assetsDir, 'ok.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+  fs.writeFileSync(path.join(assetsDir, 'note.txt'), 'secret-note', 'utf8');
   fs.writeFileSync(path.join(tmpRoot, 'outside.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
   const port = await getFreePort();
   const child = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
-    env: { ...process.env, CDE_PORT: String(port), CDE_HOST: '127.0.0.1', CDE_WORKSPACE: tmpRoot },
-    stdio: 'ignore',
+    env: { ...process.env, CDE_PORT: String(port), CDE_HOST: '127.0.0.1', CDE_WORKSPACE: vaultRoot },
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
+  let childStderr = '';
+  child.stderr.on('data', (chunk) => { childStderr += chunk.toString('utf8'); });
 
   try {
     const health = await waitForHealth(port);
@@ -274,21 +284,21 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.equal(logo.headers['x-content-type-options'], 'nosniff');
     assertWellFormedSvg(logo.body, '/logo.svg');
 
-    const png = await rawGet(port, '/api/articles/demo/asset/ok.png');
+    const png = await rawGet(port, '/api/articles/demo.md/asset/assets/ok.png');
     assert.equal(png.status, 200);
     assert.equal(png.headers['content-type'], 'image/png');
     assert.equal(png.headers['x-content-type-options'], 'nosniff');
 
-    const svg = await rawGet(port, '/api/articles/demo/asset/ok.svg');
+    const svg = await rawGet(port, '/api/articles/demo.md/asset/assets/ok.svg');
     assert.equal(svg.status, 200);
     assert.equal(svg.headers['content-type'], 'image/svg+xml');
     assert.equal(svg.headers['x-content-type-options'], 'nosniff');
     assert.equal(svg.headers['content-security-policy'], "sandbox; default-src 'none'");
 
-    const txt = await rawGet(port, '/api/articles/demo/asset/note.txt');
+    const txt = await rawGet(port, '/api/articles/demo.md/asset/assets/note.txt');
     assert.equal(txt.status, 403);
 
-    const traverseFile = await rawGet(port, '/api/articles/demo/asset/..%2F..%2Foutside.png');
+    const traverseFile = await rawGet(port, '/api/articles/demo.md/asset/..%2Foutside.png');
     assert.equal(traverseFile.status, 404);
 
     // WHATWG URL normalizes pure %2e%2e segments before routing, still denied with 404
@@ -320,18 +330,20 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const listed = await rawGet(port, '/api/articles');
     const hit = JSON.parse(listed.body).articles.find((a) => a.slug === createdSlug);
     assert.ok(hit, 'created article must appear in list');
+    assert.equal(createdSlug, '新草稿.md', 'new article must be a flat .md file directly in Vault root');
     assert.equal(hit.status, 'draft', 'newly created articles must default to draft status in YAML Frontmatter');
-    assert.equal(fs.existsSync(path.join(tmpRoot, 'articles', createdSlug, 'article.json')), false, 'new articles must store metadata in YAML Frontmatter without creating article.json');
+    assert.equal(fs.existsSync(path.join(vaultRoot, '新草稿.md')), true, 'flat .md file must exist directly in Vault root');
+    assert.equal(fs.existsSync(path.join(vaultRoot, 'articles')), false, 'must NOT inject an extra articles/ folder into Vault');
 
     // PUT preserves draft status in Frontmatter without flipping to ready
-    const putDemo = await rawRequest(port, 'PUT', '/api/articles/demo', { title: 'Demo Edited', content: '# Demo Edited\n' });
+    const putDemo = await rawRequest(port, 'PUT', '/api/articles/demo.md', { title: 'Demo Edited', content: '# Demo Edited\n' });
     assert.equal(putDemo.status, 200);
     const afterPut = await rawGet(port, '/api/articles');
-    const demoItem = JSON.parse(afterPut.body).articles.find((a) => a.slug === 'demo');
+    const demoItem = JSON.parse(afterPut.body).articles.find((a) => a.slug === 'demo.md');
     assert.equal(demoItem.status, 'draft', 'saving draft must stay draft');
 
     // PATCH /api/articles/:slug/meta updates status & multi-platform distribution ledger in Frontmatter
-    const patchReady = await rawRequest(port, 'PATCH', '/api/articles/demo/meta', {
+    const patchReady = await rawRequest(port, 'PATCH', '/api/articles/demo.md/meta', {
       status: 'ready',
       publishedAdd: ['wechat', 'zhihu'],
     });
@@ -342,12 +354,12 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.ok(patchedArt.published.wechat && patchedArt.published.zhihu);
 
     // Invalid status rejected with 400
-    assert.equal((await rawRequest(port, 'PATCH', '/api/articles/demo/meta', { status: 'invalid' })).status, 400);
+    assert.equal((await rawRequest(port, 'PATCH', '/api/articles/demo.md/meta', { status: 'invalid' })).status, 400);
 
     // Archive and verify Frontmatter persists across reads while content body stays clean
-    const patchArch = await rawRequest(port, 'PATCH', '/api/articles/demo/meta', { status: 'archived' });
+    const patchArch = await rawRequest(port, 'PATCH', '/api/articles/demo.md/meta', { status: 'archived' });
     assert.equal(patchArch.status, 200);
-    const readDemo = JSON.parse((await rawGet(port, '/api/articles/demo')).body).article;
+    const readDemo = JSON.parse((await rawGet(port, '/api/articles/demo.md')).body).article;
     assert.equal(readDemo.status, 'archived');
     assert.equal(readDemo.publishedCount, 2);
     assert.ok(!readDemo.content.startsWith('---'), 'GET article content must return clean prose body without raw YAML header');
@@ -388,12 +400,20 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
         path: urlPath,
         method: 'POST',
         headers: { 'Content-Length': buf.length, ...headers },
+        agent: false,
       }, (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
+        res.on('error', (err) => {
+          err.message = `POST_RES ${urlPath}: ${err.message}`;
+          reject(err);
+        });
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
       });
-      req.on('error', reject);
+      req.on('error', (err) => {
+        err.message = `POST ${urlPath}: ${err.message}`;
+        reject(err);
+      });
       req.end(buf);
     });
 
@@ -401,19 +421,19 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
       0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     ]);
-    const up1 = await postRaw('/api/articles/demo/asset', validPng, {
+    const up1 = await postRaw('/api/articles/demo.md/asset', validPng, {
       'Content-Type': 'image/png',
       'X-Filename': encodeURIComponent('配图 01.png'),
     });
     assert.equal(up1.status, 201, `expected 201 for valid PNG upload, got ${up1.status}: ${up1.body}`);
     const up1Json = JSON.parse(up1.body);
-    assert.match(up1Json.url, /^\/api\/articles\/demo\/asset\/.+\.png$/);
+    assert.match(up1Json.url, /^\/api\/articles\/demo\.md\/asset\/assets\/.+\.png$/);
     const fetchedUp1 = await rawGet(port, up1Json.url);
     assert.equal(fetchedUp1.status, 200);
     assert.equal(fetchedUp1.headers['content-type'], 'image/png');
 
     // Duplicate upload produces unique filename
-    const up2 = await postRaw('/api/articles/demo/asset', validPng, {
+    const up2 = await postRaw('/api/articles/demo.md/asset', validPng, {
       'Content-Type': 'image/png',
       'X-Filename': encodeURIComponent('配图 01.png'),
     });
@@ -421,25 +441,23 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.notEqual(JSON.parse(up2.body).file, up1Json.file, 'duplicate upload must generate unique filename');
 
     // Disguised SVG or text file with image/png header must be rejected with 415
-    const fakePng = await postRaw('/api/articles/demo/asset', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), {
+    const fakePng = await postRaw('/api/articles/demo.md/asset', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), {
       'Content-Type': 'image/png',
       'X-Filename': 'evil.png',
     });
     assert.equal(fakePng.status, 415, 'magic-byte check must reject SVG disguised as PNG');
 
     // Empty body rejected with 400
-    const emptyUp = await postRaw('/api/articles/demo/asset', Buffer.alloc(0), { 'Content-Type': 'image/png' });
+    const emptyUp = await postRaw('/api/articles/demo.md/asset', Buffer.alloc(0), { 'Content-Type': 'image/png' });
     assert.equal(emptyUp.status, 400);
 
     // Non-existent article slug rejected with 404
-    const missingSlugUp = await postRaw('/api/articles/no-such-slug/asset', validPng, { 'Content-Type': 'image/png' });
+    const missingSlugUp = await postRaw('/api/articles/no-such-slug.md/asset', validPng, { 'Content-Type': 'image/png' });
     assert.equal(missingSlugUp.status, 404);
 
     // Slug with parentheses encodes ( and ) as %28 / %29 so Markdown image links never break
-    const parenSlugDir = path.join(tmpRoot, 'articles', 'ai-(2026)');
-    fs.mkdirSync(parenSlugDir, { recursive: true });
-    fs.writeFileSync(path.join(parenSlugDir, 'article.md'), '# AI (2026)\n', 'utf8');
-    const upParen = await postRaw('/api/articles/ai-(2026)/asset', validPng, {
+    fs.writeFileSync(path.join(vaultRoot, 'ai-(2026).md'), '# AI (2026)\n', 'utf8');
+    const upParen = await postRaw('/api/articles/ai-(2026).md/asset', validPng, {
       'Content-Type': 'image/png',
       'X-Filename': 'shot.png',
     });
@@ -452,7 +470,7 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const travSlugUp = await postRaw('/api/articles/..%5Coutside/asset', validPng, { 'Content-Type': 'image/png' });
     assert.equal(travSlugUp.status, 400);
 
-    // Vault folder CRUD + nested article creation + move + relative asset roundtrip
+    // Vault folder CRUD + nested flat .md article creation + move + relative ./assets/ roundtrip
     const mkFolder = await rawRequest(port, 'POST', '/api/folders', { name: 'AI专栏' });
     assert.equal(mkFolder.status, 201);
     assert.equal(JSON.parse(mkFolder.body).folder.path, 'AI专栏');
@@ -463,27 +481,34 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const nestedArt = await rawRequest(port, 'POST', '/api/articles', { title: '第一篇', folder: 'AI专栏/工具篇' });
     assert.equal(nestedArt.status, 201);
     const nestedSlug = JSON.parse(nestedArt.body).article.slug;
-    assert.equal(nestedSlug, 'AI专栏/工具篇/第一篇');
+    assert.equal(nestedSlug, 'AI专栏/工具篇/第一篇.md');
+    assert.equal(fs.existsSync(path.join(vaultRoot, 'AI专栏', '工具篇', '第一篇.md')), true);
 
-    // Upload image into nested article -> returns portable relativeUrl
+    // Upload image into nested article -> saves to ./assets/ and returns portable relativeUrl
     const upNested = await postRaw(`/api/articles/${encodeURIComponent(nestedSlug)}/asset`, validPng, {
       'Content-Type': 'image/png',
       'X-Filename': 'cover.png',
     });
     assert.equal(upNested.status, 201);
     const upNestedJson = JSON.parse(upNested.body);
-    assert.match(upNestedJson.relativeUrl, /^\.\/cover-.+\.png$/);
+    assert.match(upNestedJson.relativeUrl, /^\.\/assets\/cover-.+\.png$/);
     assert.equal((await rawGet(port, upNestedJson.url)).status, 200);
+
+    // Embed the relative image in the article before moving so sibling-asset mover carries it along
+    await rawRequest(port, 'PUT', `/api/articles/${encodeURIComponent(nestedSlug)}`, {
+      title: '第一篇',
+      content: `# 第一篇\n\n![cover](${upNestedJson.relativeUrl})\n`,
+    });
 
     // Move nested article to parent folder -> asset still resolves under new slug
     const moved = await rawRequest(port, 'POST', '/api/articles/move', { slug: nestedSlug, targetFolder: 'AI专栏' });
     assert.equal(moved.status, 200);
     const newSlug = JSON.parse(moved.body).newSlug;
-    assert.equal(newSlug, 'AI专栏/第一篇');
-    const movedAssetUrl = `/api/articles/${encodeURIComponent(newSlug)}/asset/${encodeURIComponent(upNestedJson.file)}`;
+    assert.equal(newSlug, 'AI专栏/第一篇.md');
+    const movedAssetUrl = `/api/articles/${encodeURIComponent(newSlug)}/asset/${upNestedJson.file.split('/').map(encodeURIComponent).join('/')}`;
     assert.equal((await rawGet(port, movedAssetUrl)).status, 200, 'asset must remain accessible after moving article');
 
-    // Delete empty subfolder succeeds; non-empty parent folder returns 409
+    // Empty subfolder deletion succeeds even when a leftover assets/ dir remains; non-empty parent returns 409
     const delEmpty = await rawRequest(port, 'DELETE', '/api/folders', { path: 'AI专栏/工具篇' });
     assert.equal(delEmpty.status, 200);
     const delNonEmpty = await rawRequest(port, 'DELETE', '/api/folders', { path: 'AI专栏' });
@@ -493,24 +518,26 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     const renamed = await rawRequest(port, 'PATCH', '/api/folders', { from: 'AI专栏', to: '深度专栏' });
     assert.equal(renamed.status, 200);
     const afterRename = JSON.parse((await rawGet(port, '/api/articles')).body);
-    assert.ok(afterRename.articles.some((a) => a.slug === '深度专栏/第一篇'), 'moved article should appear under renamed folder');
+    assert.ok(afterRename.articles.some((a) => a.slug === '深度专栏/第一篇.md'), 'moved article should appear under renamed folder');
     assert.ok(afterRename.folders.some((f) => f.path === '深度专栏'), 'renamed folder should appear in folders list');
 
-    // Loose .md file inside folder is discovered & readable
-    fs.writeFileSync(path.join(tmpRoot, 'articles', '深度专栏', '随笔.md'), '# 随笔标题\n\n内容\n', 'utf8');
+    // External .md file created directly in folder (e.g. by Obsidian) is discovered & readable
+    fs.writeFileSync(path.join(vaultRoot, '深度专栏', '随笔.md'), '# 随笔标题\n\n内容\n', 'utf8');
     const withLoose = JSON.parse((await rawGet(port, '/api/articles')).body);
     const looseItem = withLoose.articles.find((a) => a.slug === '深度专栏/随笔.md');
     assert.ok(looseItem && looseItem.kind === 'file' && looseItem.title === '随笔标题');
     const readLoose = await rawGet(port, `/api/articles/${encodeURIComponent('深度专栏/随笔.md')}`);
     assert.equal(readLoose.status, 200);
 
-    // Block moving folder into itself, hidden/traversal names, hidden asset reads, and nesting inside Page Bundles
+    // Block moving folder into itself, hidden/traversal/reserved names, and hidden asset reads
     assert.equal((await rawRequest(port, 'PATCH', '/api/folders', { from: '深度专栏', to: '深度专栏/子目录' })).status, 400);
+    assert.equal((await rawRequest(port, 'PATCH', '/api/folders', { from: '深度专栏', to: 'assets' })).status, 400);
+    assert.equal((await rawRequest(port, 'POST', '/api/folders', { path: 'assets' })).status, 400);
+    assert.equal((await rawRequest(port, 'POST', '/api/articles', { title: '非法', folder: '深度专栏/assets' })).status, 400);
     assert.equal((await rawRequest(port, 'POST', '/api/folders', { path: '.git' })).status, 400);
     assert.equal((await rawRequest(port, 'POST', '/api/folders', { path: '../escape' })).status, 400);
-    assert.equal((await rawRequest(port, 'POST', '/api/folders', { path: '深度专栏/第一篇/sub' })).status, 400);
-    fs.mkdirSync(path.join(tmpRoot, 'articles', '深度专栏', '.hidden'), { recursive: true });
-    fs.writeFileSync(path.join(tmpRoot, 'articles', '深度专栏', '.hidden', 'secret.png'), validPng);
+    fs.mkdirSync(path.join(vaultRoot, '深度专栏', '.hidden'), { recursive: true });
+    fs.writeFileSync(path.join(vaultRoot, '深度专栏', '.hidden', 'secret.png'), validPng);
     assert.equal((await rawGet(port, `/api/articles/${encodeURIComponent('深度专栏/随笔.md')}/asset/.hidden/secret.png`)).status, 404);
 
     const fixMdForbidden = await rawGet(port, '/api/fixture/asset/kitchen-sink.md');
@@ -518,6 +545,9 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
 
     const fixTraverse = await rawGet(port, '/api/fixture/asset/..%2Fserver.mjs');
     assert.equal(fixTraverse.status, 404);
+  } catch (err) {
+    if (childStderr) err.message = `${err.message}\n[server stderr]\n${childStderr}`;
+    throw err;
   } finally {
     child.kill();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -49,23 +49,7 @@ const WORKSPACE_ROOT = process.env.CDE_WORKSPACE
   ? path.resolve(process.env.CDE_WORKSPACE)
   : path.resolve(__dirname, '..');
 
-function resolveVaultRoot(workspaceRoot) {
-  const legacyArticles = path.join(workspaceRoot, 'articles');
-  if (fs.existsSync(legacyArticles)) return legacyArticles;
-  try {
-    if (fs.existsSync(workspaceRoot)) {
-      const entries = fs.readdirSync(workspaceRoot, { withFileTypes: true });
-      const looksLikeVault = entries.some(
-        (e) => (e.isDirectory() && e.name === '.obsidian')
-          || (e.isFile() && !e.name.startsWith('.') && e.name.toLowerCase().endsWith('.md')),
-      );
-      if (looksLikeVault) return workspaceRoot;
-    }
-  } catch { /* fall back to legacyArticles */ }
-  return legacyArticles;
-}
-
-const ARTICLES_DIR = resolveVaultRoot(WORKSPACE_ROOT);
+const ARTICLES_DIR = WORKSPACE_ROOT;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -293,8 +277,18 @@ function validateRelPath(raw, { allowEmpty = false } = {}) {
   return segs.join('/');
 }
 
+function isReservedDirName(name) {
+  const lower = String(name || '').toLowerCase();
+  return lower === 'assets' || lower === 'node_modules';
+}
+
+function hasReservedSegment(relPath) {
+  if (!relPath) return false;
+  return String(relPath).split('/').some((seg) => isReservedDirName(seg));
+}
+
 function isHiddenOrIgnoredName(name) {
-  return !name || name.startsWith('.') || name === 'node_modules';
+  return !name || name.startsWith('.') || isReservedDirName(name);
 }
 
 function countMarkdownImages(md) {
@@ -307,75 +301,21 @@ function extractTitleFromMarkdown(md, fallback) {
   return m && m[1] ? m[1].trim() : fallback;
 }
 
-function isBundleDir(dirPath) {
-  if (fs.existsSync(path.join(dirPath, 'article.json'))) return true;
-  let entries;
-  try {
-    entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  const hasEntryMd = entries.some((e) => e.isFile() && (e.name === 'article.md' || e.name === 'index.md'));
-  if (!hasEntryMd) return false;
-  const hasDocSubdir = entries.some((e) => e.isDirectory() && !isHiddenOrIgnoredName(e.name) && e.name !== 'assets' && e.name !== 'images');
-  return !hasDocSubdir;
-}
-
 function resolveArticleLocation(slug) {
   const clean = validateRelPath(slug);
-  if (!clean) return null;
+  if (!clean || !clean.toLowerCase().endsWith('.md')) return null;
   const full = safeJoin(ARTICLES_DIR, ...clean.split('/'));
   if (!full || !fs.existsSync(full)) return null;
   const stat = fs.statSync(full);
-
-  if (stat.isFile() && full.toLowerCase().endsWith('.md')) {
-    return {
-      kind: 'file',
-      slug: clean,
-      dir: path.dirname(full),
-      fullPath: full,
-      mdPath: full,
-      mdName: path.basename(full),
-      manifestPath: null,
-    };
-  }
-
-  if (stat.isDirectory()) {
-    const manifestPath = path.join(full, 'article.json');
-    let manifest = null;
-    let mdName = null;
-    if (fs.existsSync(manifestPath)) {
-      try {
-        manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-        if (typeof manifest.markdown === 'string' && manifest.markdown.trim()) {
-          mdName = manifest.markdown.trim();
-        }
-      } catch {
-        manifest = null;
-      }
-    }
-    if (!mdName) {
-      const mdFiles = fs.readdirSync(full).filter((f) => f.toLowerCase().endsWith('.md'));
-      mdName = mdFiles.includes('article.md')
-        ? 'article.md'
-        : (mdFiles.includes('index.md') ? 'index.md' : mdFiles[0] || null);
-    }
-    if (!mdName) return null;
-    const mdPath = safeJoin(full, mdName);
-    if (!mdPath || !fs.existsSync(mdPath)) return null;
-    return {
-      kind: 'bundle',
-      slug: clean,
-      dir: full,
-      fullPath: full,
-      mdPath,
-      mdName,
-      manifestPath,
-      manifest,
-    };
-  }
-
-  return null;
+  if (!stat.isFile()) return null;
+  return {
+    kind: 'file',
+    slug: clean,
+    dir: path.dirname(full),
+    fullPath: full,
+    mdPath: full,
+    mdName: path.basename(full),
+  };
 }
 
 function localTodayDate() {
@@ -402,36 +342,8 @@ function scanVault() {
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
 
       if (entry.isDirectory()) {
-        if (isBundleDir(full)) {
-          const loc = resolveArticleLocation(rel);
-          if (!loc) continue;
-          const stat = fs.statSync(loc.mdPath);
-          const raw = fs.readFileSync(loc.mdPath, 'utf8');
-          const fm = parseFrontmatter(raw);
-          const body = fm.body;
-          const wordCount = body.replace(/<[^>]+>/g, '').replace(/\s+/g, '').length;
-          const imgs = Array.isArray(loc.manifest?.images) ? loc.manifest.images : [];
-          const firstImg = imgs.find((im) => im && typeof im.file === 'string' && fs.existsSync(safeJoin(loc.dir, im.file) || ''));
-          const published = fm.meta.published || {};
-          articles.push({
-            slug: rel,
-            folder: relDir,
-            kind: 'bundle',
-            title: fm.meta.title || loc.manifest?.title || extractTitleFromMarkdown(body, entry.name),
-            markdownFile: loc.mdName,
-            status: fm.hasFrontmatter ? fm.meta.status : normalizeArticleStatus(loc.manifest?.status || 'draft'),
-            published,
-            publishedCount: Object.keys(published).length,
-            imagesCount: Math.max(imgs.length, countMarkdownImages(body)),
-            cover: firstImg ? firstImg.file : null,
-            wordCount,
-            excerpt: extractExcerpt(body),
-            updatedAt: stat.mtime.toISOString(),
-          });
-        } else {
-          folders.push({ path: rel, name: entry.name, parent: relDir });
-          walk(full, rel);
-        }
+        folders.push({ path: rel, name: entry.name, parent: relDir });
+        walk(full, rel);
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
         const stat = fs.statSync(full);
         const raw = fs.readFileSync(full, 'utf8');
@@ -480,64 +392,34 @@ function readArticle(slug) {
   return {
     slug: loc.slug,
     folder,
-    kind: loc.kind,
-    title: fm.meta.title || loc.manifest?.title || extractTitleFromMarkdown(fm.body, fallbackName),
+    kind: 'file',
+    title: fm.meta.title || extractTitleFromMarkdown(fm.body, fallbackName),
     markdownFile: loc.mdName,
-    status: fm.hasFrontmatter ? fm.meta.status : normalizeArticleStatus(loc.manifest?.status || 'draft'),
+    status: fm.meta.status,
     published,
     publishedCount: Object.keys(published).length,
-    manifest: loc.manifest || null,
+    manifest: null,
     content: fm.body,
   };
 }
 
 function saveArticle(slug, content, title, initialStatus = null) {
-  const clean = validateRelPath(slug);
-  if (!clean) return null;
-  const existing = resolveArticleLocation(clean);
-
-  if (existing && existing.kind === 'file') {
-    const existingRaw = fs.existsSync(existing.mdPath) ? fs.readFileSync(existing.mdPath, 'utf8') : '';
-    const nextTitle = (typeof title === 'string' && title.trim())
-      ? title.trim()
-      : extractTitleFromMarkdown(content, path.basename(clean, '.md'));
-    const nextRaw = serializeFrontmatter(
-      content,
-      { title: nextTitle, ...(initialStatus ? { status: initialStatus } : {}) },
-      existingRaw,
-    );
-    fs.writeFileSync(existing.mdPath, nextRaw, 'utf8');
-    const fm = parseFrontmatter(nextRaw);
-    const folder = clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : '';
-    return {
-      slug: clean,
-      folder,
-      kind: 'file',
-      title: fm.meta.title || nextTitle,
-      status: fm.meta.status,
-      published: fm.meta.published,
-      publishedCount: Object.keys(fm.meta.published).length,
-      markdownFile: existing.mdName,
-      updatedAt: new Date().toISOString(),
-    };
-  }
-
-  const dir = safeJoin(ARTICLES_DIR, ...clean.split('/'));
-  if (!dir) return null;
-  fs.mkdirSync(dir, { recursive: true });
-
-  const mdName = existing?.mdName || 'article.md';
-  const mdPath = safeJoin(dir, mdName);
+  const rawClean = validateRelPath(slug);
+  if (!rawClean) return null;
+  const clean = rawClean.toLowerCase().endsWith('.md') ? rawClean : `${rawClean}.md`;
+  const parentDirs = clean.split('/').slice(0, -1).join('/');
+  if (hasReservedSegment(parentDirs)) return null;
+  const mdPath = safeJoin(ARTICLES_DIR, ...clean.split('/'));
   if (!mdPath) return null;
+
+  fs.mkdirSync(path.dirname(mdPath), { recursive: true });
   const existingRaw = fs.existsSync(mdPath) ? fs.readFileSync(mdPath, 'utf8') : '';
-  const existingFm = parseFrontmatter(existingRaw);
-  const seededStatus = initialStatus || (!existingFm.hasFrontmatter && existing?.manifest?.status ? normalizeArticleStatus(existing.manifest.status) : null);
   const nextTitle = (typeof title === 'string' && title.trim())
     ? title.trim()
-    : extractTitleFromMarkdown(content, path.basename(clean));
+    : extractTitleFromMarkdown(content, path.basename(clean, '.md'));
   const nextRaw = serializeFrontmatter(
     content,
-    { title: nextTitle, ...(seededStatus ? { status: seededStatus } : {}) },
+    { title: nextTitle, ...(initialStatus ? { status: initialStatus } : {}) },
     existingRaw,
   );
   fs.writeFileSync(mdPath, nextRaw, 'utf8');
@@ -547,12 +429,12 @@ function saveArticle(slug, content, title, initialStatus = null) {
   return {
     slug: clean,
     folder,
-    kind: 'bundle',
+    kind: 'file',
     title: fm.meta.title || nextTitle,
     status: fm.meta.status,
     published: fm.meta.published,
     publishedCount: Object.keys(fm.meta.published).length,
-    markdownFile: mdName,
+    markdownFile: path.basename(clean),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -561,7 +443,6 @@ function updateArticleMeta(slug, updates = {}) {
   const loc = resolveArticleLocation(slug);
   if (!loc) return null;
   const existingRaw = fs.readFileSync(loc.mdPath, 'utf8');
-  const existingFm = parseFrontmatter(existingRaw);
   const patch = {};
   if (updates.title !== undefined && typeof updates.title === 'string' && updates.title.trim()) {
     patch.title = updates.title.trim();
@@ -570,8 +451,6 @@ function updateArticleMeta(slug, updates = {}) {
     const st = String(updates.status).trim().toLowerCase();
     if (!VALID_ARTICLE_STATUSES.has(st)) return { error: 'Invalid status' };
     patch.status = st;
-  } else if (!existingFm.hasFrontmatter && loc.manifest?.status) {
-    patch.status = normalizeArticleStatus(loc.manifest.status);
   }
   const pubPatch = {};
   if (Array.isArray(updates.publishedAdd)) {
@@ -703,54 +582,49 @@ async function fetchC7sSummary() {
 function sanitizeSlug(raw) {
   const cleaned = String(raw || '')
     .trim()
+    .replace(/\.md$/i, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '')
     .replace(/^\.+|\.+$/g, '')
-    .slice(0, 80);
+    .slice(0, 76);
   return cleaned || `untitled-${Date.now()}`;
-}
-
-function hasBundleAncestor(relPath) {
-  const segs = String(relPath || '').split('/').filter(Boolean);
-  for (let i = 1; i <= segs.length; i++) {
-    const dir = safeJoin(ARTICLES_DIR, ...segs.slice(0, i));
-    if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory() && isBundleDir(dir)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function moveReferencedSiblingAssets(mdPath, srcDir, destDir) {
   if (path.resolve(srcDir) === path.resolve(destDir)) return;
   let md = '';
   try { md = fs.readFileSync(mdPath, 'utf8'); } catch { return; }
-  const re = /!\[[^\]]*\]\(\.?\/?([^)\s?#]+\.(?:png|jpe?g|webp|gif))\)/gi;
+  const re = /!\[[^\]]*\]\(\.?\/?([^)\s?#]+\.(?:png|jpe?g|webp|gif|svg))\)/gi;
   let m;
   while ((m = re.exec(md)) !== null) {
     let rawFile = m[1];
     try { rawFile = decodeURIComponent(rawFile); } catch { /* keep raw */ }
     const cleanFile = validateRelPath(rawFile);
-    if (!cleanFile || cleanFile.includes('/')) continue;
-    const srcFile = safeJoin(srcDir, cleanFile);
-    const dstFile = safeJoin(destDir, cleanFile);
+    if (!cleanFile) continue;
+    const segs = cleanFile.split('/');
+    if (segs.length > 2 || (segs.length === 2 && segs[0] !== 'assets')) continue;
+    const srcFile = safeJoin(srcDir, ...segs);
+    const dstFile = safeJoin(destDir, ...segs);
     if (srcFile && dstFile && fs.existsSync(srcFile) && !fs.existsSync(dstFile)) {
-      try { fs.copyFileSync(srcFile, dstFile); } catch { /* best-effort */ }
+      try {
+        fs.mkdirSync(path.dirname(dstFile), { recursive: true });
+        fs.copyFileSync(srcFile, dstFile);
+      } catch { /* best-effort */ }
     }
   }
 }
 
 function resolveUniqueSlug(baseSlug, folder = '') {
   const prefix = folder ? `${folder}/` : '';
-  const firstRel = `${prefix}${baseSlug}`;
-  const firstDir = safeJoin(ARTICLES_DIR, ...firstRel.split('/'));
-  if (firstDir && !fs.existsSync(firstDir)) return firstRel;
+  const firstRel = `${prefix}${baseSlug}.md`;
+  const firstFile = safeJoin(ARTICLES_DIR, ...firstRel.split('/'));
+  if (firstFile && !fs.existsSync(firstFile)) return firstRel;
   for (let n = 2; n < 1000; n++) {
     const suffix = `-${n}`;
-    const candidate = `${prefix}${baseSlug.slice(0, 80 - suffix.length)}${suffix}`;
-    const dir = safeJoin(ARTICLES_DIR, ...candidate.split('/'));
-    if (dir && !fs.existsSync(dir)) return candidate;
+    const candidate = `${prefix}${baseSlug.slice(0, 76 - suffix.length)}${suffix}.md`;
+    const file = safeJoin(ARTICLES_DIR, ...candidate.split('/'));
+    if (file && !fs.existsSync(file)) return candidate;
   }
-  return `${prefix}${baseSlug.slice(0, 64)}-${Date.now()}`;
+  return `${prefix}${baseSlug.slice(0, 60)}-${Date.now()}.md`;
 }
 
 function serveStatic(reqPath, res) {
@@ -767,6 +641,26 @@ function serveStatic(reqPath, res) {
     'Cache-Control': 'no-store',
   });
   fs.createReadStream(full).pipe(res);
+}
+
+function hasSymlinkInTree(dirPath) {
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return true;
+    if (entry.isDirectory() && hasSymlinkInTree(path.join(dirPath, entry.name))) return true;
+  }
+  return false;
+}
+
+function removeDirTree(dirPath) {
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) {
+      throw new Error('Refusing to remove symlink');
+    }
+    const child = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) removeDirTree(child);
+    else fs.unlinkSync(child);
+  }
+  fs.rmdirSync(dirPath);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -797,10 +691,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/articles') {
       const payload = JSON.parse((await readBody(req)) || '{}');
       const folder = validateRelPath(payload.folder || '', { allowEmpty: true });
-      if (folder === null) return sendJson(res, 400, { error: 'Invalid folder path' });
+      if (folder === null || hasReservedSegment(folder)) return sendJson(res, 400, { error: 'Invalid folder path' });
       const slug = resolveUniqueSlug(sanitizeSlug(payload.title || payload.slug), folder);
-      const title = String(payload.title || path.basename(slug)).trim();
-      const initial = `# ${title}\n\n在这里开始写作，或点击右侧 **✦** 与 Gemini / Antigravity 讨论选题与结构。\n`;
+      const title = String(payload.title || path.basename(slug, '.md')).trim();
+      const initial = `# ${title}\n\n`;
       const saved = saveArticle(slug, initial, title, 'draft');
       if (!saved) return sendJson(res, 400, { error: 'Invalid article path' });
       return sendJson(res, 201, { article: saved, content: initial });
@@ -810,11 +704,8 @@ const server = http.createServer(async (req, res) => {
       const payload = JSON.parse((await readBody(req)) || '{}');
       const srcSlug = validateRelPath(payload.slug);
       const targetFolder = validateRelPath(payload.targetFolder || '', { allowEmpty: true });
-      if (!srcSlug || targetFolder === null) {
+      if (!srcSlug || targetFolder === null || hasReservedSegment(targetFolder)) {
         return sendJson(res, 400, { error: 'Invalid slug or targetFolder' });
-      }
-      if (targetFolder && hasBundleAncestor(targetFolder)) {
-        return sendJson(res, 400, { error: '不能将稿件移入另一篇稿件包内' });
       }
       const loc = resolveArticleLocation(srcSlug);
       if (!loc) return sendJson(res, 404, { error: 'Article not found' });
@@ -823,17 +714,12 @@ const server = http.createServer(async (req, res) => {
       if (destSlug === loc.slug) {
         return sendJson(res, 200, { ok: true, oldSlug: loc.slug, newSlug: destSlug, folder: targetFolder });
       }
-      if (loc.kind === 'bundle' && (targetFolder.toLowerCase() === loc.slug.toLowerCase() || targetFolder.toLowerCase().startsWith(`${loc.slug.toLowerCase()}/`))) {
-        return sendJson(res, 400, { error: 'Cannot move article into itself' });
-      }
       const destDir = targetFolder ? safeJoin(ARTICLES_DIR, ...targetFolder.split('/')) : ARTICLES_DIR;
       const destFull = safeJoin(ARTICLES_DIR, ...destSlug.split('/'));
       if (!destDir || !destFull) return sendJson(res, 400, { error: 'Invalid destination path' });
       if (fs.existsSync(destFull)) return sendJson(res, 409, { error: '目标目录已存在同名稿件' });
       fs.mkdirSync(destDir, { recursive: true });
-      if (loc.kind === 'file') {
-        moveReferencedSiblingAssets(loc.mdPath, loc.dir, destDir);
-      }
+      moveReferencedSiblingAssets(loc.mdPath, loc.dir, destDir);
       fs.renameSync(loc.fullPath, destFull);
       return sendJson(res, 200, { ok: true, oldSlug: loc.slug, newSlug: destSlug, folder: targetFolder });
     }
@@ -846,8 +732,9 @@ const server = http.createServer(async (req, res) => {
         ? String(payload.path)
         : (parent ? `${parent}/${String(payload.name || '').trim()}` : String(payload.name || '').trim());
       const cleanPath = validateRelPath(rawPath);
-      if (!cleanPath) return sendJson(res, 400, { error: 'Invalid folder name' });
-      if (hasBundleAncestor(cleanPath)) return sendJson(res, 400, { error: '不能在稿件包内新建子文件夹' });
+      if (!cleanPath || hasReservedSegment(cleanPath)) {
+        return sendJson(res, 400, { error: 'Invalid folder name' });
+      }
       const full = safeJoin(ARTICLES_DIR, ...cleanPath.split('/'));
       if (!full) return sendJson(res, 400, { error: 'Invalid folder path' });
       if (fs.existsSync(full)) return sendJson(res, 409, { error: '文件夹已存在' });
@@ -862,7 +749,7 @@ const server = http.createServer(async (req, res) => {
       const payload = JSON.parse((await readBody(req)) || '{}');
       const from = validateRelPath(payload.from);
       const to = validateRelPath(payload.to);
-      if (!from || !to) return sendJson(res, 400, { error: 'Invalid folder path' });
+      if (!from || !to || hasReservedSegment(from) || hasReservedSegment(to)) return sendJson(res, 400, { error: 'Invalid folder path' });
       if (from === to) return sendJson(res, 200, { ok: true, from, to });
       if (to.toLowerCase().startsWith(`${from.toLowerCase()}/`)) return sendJson(res, 400, { error: '不能将文件夹移动到自身子目录' });
       const srcFull = safeJoin(ARTICLES_DIR, ...from.split('/'));
@@ -870,7 +757,6 @@ const server = http.createServer(async (req, res) => {
       if (!srcFull || !dstFull || !fs.existsSync(srcFull) || !fs.statSync(srcFull).isDirectory()) {
         return sendJson(res, 404, { error: 'Folder not found' });
       }
-      if (isBundleDir(srcFull)) return sendJson(res, 400, { error: '不能将稿件包当作文件夹重命名' });
       const isCaseOnlyRename = from.toLowerCase() === to.toLowerCase();
       if (!isCaseOnlyRename && fs.existsSync(dstFull)) return sendJson(res, 409, { error: '目标名称已存在' });
       fs.mkdirSync(path.dirname(dstFull), { recursive: true });
@@ -881,16 +767,28 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE' && pathname === '/api/folders') {
       const payload = JSON.parse((await readBody(req)) || '{}');
       const target = validateRelPath(payload.path);
-      if (!target) return sendJson(res, 400, { error: 'Invalid folder path' });
+      if (!target || hasReservedSegment(target)) return sendJson(res, 400, { error: 'Invalid folder path' });
       const full = safeJoin(ARTICLES_DIR, ...target.split('/'));
       if (!full || !fs.existsSync(full) || !fs.statSync(full).isDirectory()) {
         return sendJson(res, 404, { error: 'Folder not found' });
       }
       const allEntries = fs.readdirSync(full);
-      if (allEntries.length > 0) {
+      const nonAssetEntries = allEntries.filter((e) => e.toLowerCase() !== 'assets');
+      if (nonAssetEntries.length > 0) {
         return sendJson(res, 409, { error: '文件夹非空，请先移出其中文件' });
       }
-      fs.rmdirSync(full);
+      for (const entryName of allEntries) {
+        const entryFull = path.join(full, entryName);
+        const lstat = fs.lstatSync(entryFull);
+        if (lstat.isSymbolicLink() || !lstat.isDirectory() || hasSymlinkInTree(entryFull)) {
+          return sendJson(res, 409, { error: '文件夹包含非空文件或符号链接，无法自动清理' });
+        }
+      }
+      if (allEntries.length > 0) {
+        removeDirTree(full);
+      } else {
+        fs.rmdirSync(full);
+      }
       return sendJson(res, 200, { ok: true, path: target });
     }
 
@@ -920,7 +818,9 @@ const server = http.createServer(async (req, res) => {
         if (!loc || !fs.existsSync(loc.dir) || !fs.statSync(loc.dir).isDirectory()) {
           return sendJson(res, 404, { error: 'Article not found' });
         }
-        const dir = loc.dir;
+        const assetsDir = safeJoin(loc.dir, 'assets');
+        if (!assetsDir) return sendJson(res, 400, { error: 'Invalid asset directory' });
+        fs.mkdirSync(assetsDir, { recursive: true });
         let buf;
         try {
           buf = await readRawBody(req, 10 * 1024 * 1024);
@@ -937,20 +837,20 @@ const server = http.createServer(async (req, res) => {
         const baseName = sanitizeUploadBaseName(req.headers['x-filename']);
         const stamp = Date.now().toString(36);
         let finalName = `${baseName}-${stamp}-${crypto.randomBytes(3).toString('hex')}${ext}`;
-        let targetPath = safeJoin(dir, finalName);
+        let targetPath = safeJoin(assetsDir, finalName);
         let counter = 1;
         while (targetPath && fs.existsSync(targetPath) && counter < 20) {
           finalName = `${baseName}-${stamp}-${crypto.randomBytes(4).toString('hex')}-${counter++}${ext}`;
-          targetPath = safeJoin(dir, finalName);
+          targetPath = safeJoin(assetsDir, finalName);
         }
         if (!targetPath || fs.existsSync(targetPath)) {
           return sendJson(res, 409, { error: 'Failed to allocate unique filename' });
         }
         fs.writeFileSync(targetPath, buf);
         return sendJson(res, 201, {
-          file: finalName,
-          relativeUrl: `./${encodeAssetSegment(finalName)}`,
-          url: `/api/articles/${encodeAssetSegment(slug)}/asset/${encodeAssetSegment(finalName)}`,
+          file: `assets/${finalName}`,
+          relativeUrl: `./assets/${encodeAssetSegment(finalName)}`,
+          url: `/api/articles/${encodeAssetSegment(slug)}/asset/assets/${encodeAssetSegment(finalName)}`,
           size: buf.length,
         });
       }
