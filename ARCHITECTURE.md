@@ -80,10 +80,10 @@
 - **Decision**: Wrap the Node microkernel in a minimal Electron 35 shell (`desktop/`).
 - **Consequences**: Larger installer binary than Tauri, but consistent Chromium DOM/clipboard behavior across all 9 Chinese creator platforms and zero Rust toolchain friction.
 
-### ADR-03: Portable Markdown + YAML Frontmatter + Relative Images (Replacing `article.json`)
-- **Context**: Hardcoded `articles/<slug>/article.json` broke Obsidian vault interoperability and locked users into CDE's folder convention.
-- **Decision**: Store status and distribution ledger in standard YAML Frontmatter (`public/frontmatter.js`) and reference local images via portable `./file.png` relative paths; support both loose `.md` files and page bundles in arbitrary nested folders.
-- **Consequences**: Any folder of Markdown files is immediately a valid CDE Vault and remains 100% compatible with Obsidian/Git.
+### ADR-03: Pure Obsidian Vault Storage (Flat `*.md` + YAML Frontmatter + `./assets/`)
+- **Context**: Injecting an `articles/` wrapper or `<slug>/article.md` page bundles breaks Obsidian vault interoperability and pollutes the user's folder structure.
+- **Decision**: The selected workspace folder IS the Vault root directly (`ARTICLES_DIR = WORKSPACE_ROOT`). Every article is a flat `<title>.md` file in its folder with YAML Frontmatter (`public/frontmatter.js`) for status and distribution ledger; uploaded/pasted images live in `<articleDir>/assets/` and are referenced via portable `./assets/<file>` relative links. Zero legacy `articles/` or `article.json` bundle fallback.
+- **Consequences**: Any folder of Markdown files is immediately a 100% native Obsidian / Git Vault with zero CDE-specific folder clutter.
 
 ### ADR-04: Declarative Platform Protocols + Zero-Image-Host Native Paste
 - **Context**: Hardcoding per-platform formatting hacks or forcing creators to maintain cloud image hosts causes recurring breakage and friction.

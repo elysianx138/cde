@@ -532,8 +532,17 @@ export function renderXhsCards(ast, opts = {}) {
 
   const firstPara = bodyBlocks.find((b) => b.type === 'paragraph');
   const coverSub = firstPara ? inlineToPlain(firstPara.children).slice(0, 72) : '';
-  const coverImgBlock = bodyBlocks.find((b) => b.type === 'image_placeholder' && resolveLocalImage(b.placeholder, opts));
-  const coverImg = coverImgBlock ? resolveLocalImage(coverImgBlock.placeholder, opts) : null;
+  const coverPlaceholderBlock = bodyBlocks.find((b) => b.type === 'image_placeholder' && resolveLocalImage(b.placeholder, opts));
+  let coverImg = coverPlaceholderBlock ? resolveLocalImage(coverPlaceholderBlock.placeholder, opts) : null;
+  if (!coverImg) {
+    const coverMdImg = bodyBlocks.find((b) => b.type === 'image' && resolveImageUrl(b.url, opts));
+    if (coverMdImg) {
+      coverImg = {
+        url: resolveImageUrl(coverMdImg.url, opts),
+        caption: coverMdImg.alt || '',
+      };
+    }
+  }
 
   cards.push({ type: 'cover', title: coverTitle, subtitle: coverSub, coverImg });
 

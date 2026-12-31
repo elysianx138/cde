@@ -56,7 +56,9 @@
 3. **Never hardcode model versions**: Read real catalogs (`agy models`, `~/.codex/models_cache.json`, `opencode models`, `~/.claude/settings.json`).
 4. **Node 24 SSE abort**: Listen on `res.on('close')` with `!res.writableEnded`, NOT `req.on('close')`.
 5. **Loopback / SSRF guard**: `isLoopbackHostname()` in `desktop/publisher-core.mjs` must block `localhost.`, `[::]`, `[::1]`, and IPv4-mapped IPv6 (`::ffff:7f00:1`, `::ffff:0:0`).
-6. **Zero-Chrome UI restraint**: Never add unrequested prompt chips, welcome banners, decorative badges, or fake sliders.
+6. **Pure Obsidian Vault (zero legacy)**: Selected folder IS the Vault root (`ARTICLES_DIR = WORKSPACE_ROOT`); never inject `articles/`, never create `<slug>/article.md` bundles or `article.json`; uploaded images go into `./assets/` next to the `.md` file.
+7. **Windows Node 24 `fs.rmSync` non-ASCII crash**: `fs.rmSync(path, { recursive: true, force: true })` can fastfail (`0xC0000409`) on Chinese directory paths in Node 24 on Windows; use `removeDirTree()` (`readdirSync` + `unlinkSync` + `rmdirSync`) in `server.mjs`.
+8. **Zero-Chrome UI restraint**: Never add unrequested prompt chips, welcome banners, decorative badges, or fake sliders.
 
 ---
 
