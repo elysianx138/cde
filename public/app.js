@@ -3436,47 +3436,17 @@ function formatRowStatusHtml(protocol) {
   return '<span class="pub-state">待连接 COSE / 可复制</span>';
 }
 
-const PLATFORM_BRANDS = {
-  wechat: {
-    bg: '#07C160',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><path d="M9.2 4C5.2 4 2 6.8 2 10.3c0 2 1 3.7 2.7 4.9l-.7 2.1 2.4-1.2c.9.2 1.8.4 2.8.4.3 0 .6 0 .9-.1-.2-.6-.3-1.2-.3-1.9 0-3.3 3-5.9 6.7-5.9.3 0 .6 0 .9.1C16.6 6 13.2 4 9.2 4zm-2.4 5a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm4.8 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/><path d="M22 14.5c0-2.9-2.7-5.2-6-5.2s-6 2.3-6 5.2 2.7 5.2 6 5.2c.7 0 1.4-.1 2.1-.3l1.9 1-.5-1.7c1.5-1 2.5-2.5 2.5-4.2zm-8-1a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7zm4 0a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7z"/></svg>',
-  },
-  baijiahao: {
-    bg: '#2932E1',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><ellipse cx="7.2" cy="9.2" rx="1.9" ry="2.5"/><ellipse cx="11.2" cy="6.6" rx="1.8" ry="2.4"/><ellipse cx="15.2" cy="7.2" rx="1.8" ry="2.4"/><ellipse cx="18.2" cy="10.6" rx="1.7" ry="2.2"/><path d="M12.2 11.4c-2.6 0-5 2.2-5 4.6 0 1.6 1.2 2.6 2.9 2.6 1 0 1.6-.3 2.3-.3s1.3.3 2.2.3c1.6 0 2.8-1 2.8-2.6 0-2.4-2.5-4.6-5.2-4.6z"/></svg>',
-  },
-  sohu: {
-    bg: '#F6A800',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><path d="M12.3 3.5c2.9 0 5.2 1.3 5.2 3.3 0 1.1-.6 1.9-1.6 2.4l-1.9-1.1c.6-.3 1-.7 1-1.2 0-.8-1.1-1.4-2.6-1.4-1.6 0-2.7.6-2.7 1.4 0 .7.8 1.2 2.4 1.6l1.7.4c2.9.7 4.4 2 4.4 4.2 0 2.6-2.4 4.4-6 4.4-3.2 0-5.7-1.4-5.9-3.8l2.5-.4c.2 1.3 1.5 2.1 3.4 2.1 1.9 0 3.2-.8 3.2-1.9 0-.9-.8-1.5-2.6-1.9l-1.7-.4C7.9 10.6 6.5 9.3 6.5 7.2c0-2.2 2.4-3.7 5.8-3.7z"/></svg>',
-  },
-  toutiao: {
-    bg: '#F85959',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><rect x="4" y="5" width="16" height="3.2" rx="1.2"/><rect x="4" y="10.4" width="9.5" height="2.6" rx="1"/><rect x="4" y="15.2" width="16" height="2.6" rx="1"/><rect x="15.5" y="10.4" width="4.5" height="2.6" rx="1"/></svg>',
-  },
-  wangyihao: {
-    bg: '#D43C33',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><path d="M5.5 18V6h2.7l6.6 8.2V6h2.7v12h-2.6L8.2 9.7V18H5.5z"/></svg>',
-  },
-  xiaohongshu: {
-    bg: '#FF2442',
-    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h11.5v15H7a2.5 2.5 0 0 0-2.5 2.5V6.5z"/><path d="M7 15.5h11.5"/><path d="M9 8.5h6"/></svg>',
-  },
-  zhihu: {
-    bg: '#0066FF',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><path d="M5.2 6h6.4v1.8H9.2v2.4h2.9v1.8H9.2c-.2 2.4-1.2 4.5-3.4 6.1l-1.3-1.5c1.7-1.2 2.6-2.8 2.8-4.6H4.6v-1.8h2.8V7.8H5.2V6zm8.3 1.2h5.9v10.2h-2v-1.1h-2v1.1h-1.9V7.2zm1.9 1.9v5.3h2V9.1h-2z"/></svg>',
-  },
-  juejin: {
-    bg: '#1E80FF',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><path d="M12 4.2 15.6 7 12 9.8 8.4 7 12 4.2zm0 8.2 6.2-4.8 1.5 1.2L12 14.8 4.3 8.8l1.5-1.2 6.2 4.8zm0 4.6 6.2-4.8 1.5 1.2-7.7 6-7.7-6 1.5-1.2L12 17z"/></svg>',
-  },
-  csdn: {
-    bg: '#FC5531',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><path d="M17.2 8.8a6 6 0 1 0 0 6.4l-2.1-1.4a3.5 3.5 0 1 1 0-3.6l2.1-1.4z"/></svg>',
-  },
-  x: {
-    bg: '#111111',
-    svg: '<svg viewBox="0 0 24 24" fill="#fff"><path d="M17.6 4.5h2.5l-5.5 6.3 6.5 8.7h-5.1l-4-5.2-4.5 5.2H5l5.9-6.8-6.2-8.2H9.9l3.6 4.8 4.1-4.8zm-.9 13.5h1.4L8.6 5.9H7.1l9.6 12.1z"/></svg>',
-  },
+const PLATFORM_ICONS = {
+  baijiahao: 'baijiahao.ico',
+  csdn: 'csdn.ico',
+  juejin: 'juejin.png',
+  sohu: 'sohu.png',
+  toutiao: 'toutiao.png',
+  wangyihao: 'wangyihao.png',
+  wechat: 'wechat.png',
+  xiaohongshu: 'xiaohongshu.ico',
+  zhihu: 'zhihu.png',
+  x: 'x.svg',
 };
 
 const COSE_STORE_URLS = {
@@ -3525,20 +3495,11 @@ function coseAccountHandle(acc) {
   return String(acc?.displayName || acc?.username || acc?.name || '').trim();
 }
 
-function renderPlatformLogo(protocolId) {
-  const brand = PLATFORM_BRANDS[protocolId] || {
-    bg: '#555555',
-    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><circle cx="12" cy="12" r="7"/></svg>',
-  };
-  return `<span class="pub-logo" style="background:${brand.bg};" aria-hidden="true">${brand.svg}</span>`;
-}
-
 function renderPlatformIcon(id, iconUrl = '') {
-  const safeIcon = safeExternalUrl(iconUrl);
-  if (safeIcon) {
-    return `<img class="pub-icon-img" src="${esc(safeIcon)}" alt="" referrerpolicy="no-referrer" />`;
-  }
-  return renderPlatformLogo(id);
+  const local = Object.hasOwn(PLATFORM_ICONS, id) && PLATFORM_ICONS[id];
+  const src = local ? `/assets/platforms/${local}` : safeExternalUrl(iconUrl);
+  if (!src) return '<span class="pub-icon-img" aria-hidden="true">◎</span>';
+  return `<img class="pub-icon-img" src="${esc(src)}" alt="" referrerpolicy="no-referrer" />`;
 }
 
 function renderPublishTaskView() {

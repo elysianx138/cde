@@ -3198,26 +3198,13 @@ body.resizing * {
   cursor: not-allowed;
 }
 .pub-icon-img {
-  width: 17px;
-  height: 17px;
-  border-radius: 3px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-.pub-logo {
   width: 18px;
   height: 18px;
   border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  object-fit: contain;
   flex-shrink: 0;
-}
-.pub-logo svg {
-  width: 12px;
-  height: 12px;
-  display: block;
-  stroke: none;
+  text-align: center;
+  line-height: 18px;
 }
 .pub-name {
   font-weight: 500;
