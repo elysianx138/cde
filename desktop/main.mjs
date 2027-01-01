@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEmbeddedBrowser } from './browser.mjs';
+import { createAnalytics, reviewMetadata } from './analytics.mjs';
 import { createDesktopPublisher } from './publisher.mjs';
 import { buildErrorRecoveryDataUrl, buildSplashDataUrl, loadMascotDataUri } from './splash.mjs';
 import { createDesktopUpdater } from './updater.mjs';
@@ -25,6 +26,7 @@ const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 const MAX_STDERR_CHARS = 8192;
 
+const analytics = createAnalytics(app.getPath('userData'));
 const publisher = createDesktopPublisher({
   protocolsDir: PROTOCOLS_DIR,
   iconPath: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
@@ -212,6 +214,7 @@ async function startKernel(workspaceRoot, shouldCommit = () => true) {
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
+      CDE_DESKTOP: '1',
       CDE_HOST: '127.0.0.1',
       CDE_PORT: String(port),
       CDE_WORKSPACE: workspaceRoot,
@@ -438,6 +441,20 @@ function registerPublishIpc() {
     if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
     await chooseWorkspace();
     return { ok: true };
+  });
+
+  let metadataQueue = Promise.resolve();
+  ipcMain.handle('cde:analytics:metadata', (event, change) => {
+    if (!isTrustedKernelIpc(event) || !currentWorkspace) throw new Error('Untrusted IPC origin');
+    const workspace = currentWorkspace;
+    const work = metadataQueue.then(() => reviewMetadata(app.getPath('userData'), workspace, change));
+    metadataQueue = work.catch(() => {});
+    return work;
+  });
+
+  ipcMain.handle('cde:analytics:wechat', async (event, refresh) => {
+    if (!isTrustedKernelIpc(event) || !currentWorkspace) throw new Error('Untrusted IPC origin');
+    return analytics(currentWorkspace, refresh === true);
   });
 
   ipcMain.handle('cde:publish:check', async (event, platformIds) => {

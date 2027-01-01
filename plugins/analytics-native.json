@@ -1,0 +1,10 @@
+{
+  "id": "cde-analytics-native",
+  "name": "微信公众号复盘",
+  "slot": "analytics",
+  "transport": "filesystem",
+  "builtin": true,
+  "default": true,
+  "desktopOnly": true,
+  "description": "使用桌面端公众号会话同步文章统计，供复盘和 AI 对话查询。"
+}

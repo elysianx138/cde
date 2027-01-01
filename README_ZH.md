@@ -76,7 +76,7 @@ npm start
        │
   04 PUBLISH    桌面端 9 平台零图床原生分发 + 共享登录态内置浏览器
        │
-  05 LOOP       按需接入外部开源搭档（MCP / HTTP）：TrendRadar (:8080) · doocs/md (:8800) · c7s (:8810)
+  05 LOOP       按需接入外部开源搭档（MCP / HTTP）：TrendRadar (:8080) · doocs/md (:8800)
 ```
 
 CDE 绝不硬合并上游仓库，所有外部工具均通过 `plugins/*.json` 清单按需挂载（不开也能安心写稿）：
@@ -86,7 +86,7 @@ CDE 绝不硬合并上游仓库，所有外部工具均通过 `plugins/*.json` �
 | [TrendRadar](https://github.com/sansan0/TrendRadar) | `:8080` | `radar` | 35+ 平台热点雷达 + MCP |
 | [doocs/md](https://github.com/doocs/md) | `:8800` | `publish` | 可选排版与草稿交接 |
 | [doocs/cose](https://github.com/doocs/cose) | 浏览器扩展 | `publish` | 网页预览模式下的多平台同步备选 |
-| [c7s](https://github.com/elysianx138/c7s) | `:8810` | `analytics` | 本地公众号 & 𝕏 真实数据复盘 + MCP |
+| 内置公众号复盘 | 桌面端 | `analytics` | 在复盘页同步。可多选对比、关联原稿；对话中的 Agent 可按时间或标题只读查询最近一次同步的统计，查询结果会发送给所选模型。 |
 
 ---
 

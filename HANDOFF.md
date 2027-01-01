@@ -6,9 +6,10 @@
 
 ## 1. SBAR Snapshot
 
-- **Situation**: v0.3.4 adds shared chat history and structured quotes to the sidebar and workspace tab. In the linked article, CodeMirror previews streamed drafts and offers inline review. Pending changes are stored with the local chat. Only accepted edits reach the Vault.
+- **Situation**: v0.4.0 work in progress adds native WeChat reports and scoped read-only agent queries. v0.3.4 adds shared chat history and structured quotes to the sidebar and workspace tab. In the linked article, CodeMirror previews streamed drafts and offers inline review. Pending changes are stored with the local chat. Only accepted edits reach the Vault.
 - **Background**: CDE is a zero-dependency Node.js ESM microkernel (`server.mjs`, `127.0.0.1:8820`) wrapped in a thin Electron 35 shell (`desktop/`). Core pillars shipped in `v0.3.0`: Obsidian-style Vault + YAML Frontmatter, CodeMirror 6 Live Preview, 10-platform Protocol Compiler + Acid Test, 9-platform zero-image-host Desktop Publisher, shared-session `WebContentsView` Embedded Browser, and Orca-style zero-config local CLI Agent split canvas (`agy`, `claude`, `codex`, `gemini`, `opencode`).
 - **Assessment**:
+  - Desktop reports replace the external mirror. Verify login and batch responses with a real account before release.
   - Codex chat, mid-turn steering and quota reads share a persistent stdio app-server. Other local agents still spawn per turn. Follow-ups wait in a per-chat queue.
   - Native `WebContentsView` renders above HTML DOM — any new modal/overlay in `public/app.js` MUST call `syncBrowserViewportBounds()` on open and close.
   - Packaged Electron apps copy `server.mjs` and `agent-runner.mjs` via `desktop/package.json` `extraResources`; any new root `.mjs` imported by `server.mjs` MUST be added there or desktop startup will crash.
@@ -30,6 +31,9 @@
 | Fix Markdown AST, platform formatting, or Acid Test rules | `public/publish.js`, `public/protocol-compiler.js`, `protocols/*.json`, `fixtures/kitchen-sink.md` |
 | Edit CodeMirror 6 or curated OSS kit (`js-yaml`, `marked`, `highlight.js`, `diff`) | `editor-bundle/src/index.js`, `editor-bundle/src/oss-kit.js` → `public/vendor/cm6-editor.js`, `public/vendor/oss-kit.js` |
 | Change Electron window, IPC, Vault switcher, or packaging | `desktop/main.mjs`, `desktop/preload.cjs`, `desktop/package.json` |
+| Change WeChat report sync, snapshots or AI context | `desktop/analytics.mjs`, `desktop/analytics-core.mjs`, `plugins/analytics-native.json`, `public/app.js` |
+| WeChat metrics and agent queries | `desktop/wechat-report.mjs`, `desktop/wechat-parsers.mjs`, `public/review-query.js` |
+| Rebuild c7s UI | `editor-bundle/build-c7s.mjs`, `editor-bundle/src/c7s-source.js` → `public/vendor/review.js`, `editor-bundle/src/review.css`, `editor-bundle/src/review-actions.js` |
 | Fix 9-platform native publishing or loopback/URL security | `desktop/publisher-core.mjs`, `desktop/publisher.mjs` |
 | Fix embedded `WebContentsView` browser tabs/bounds/launchpad | `desktop/browser-core.mjs`, `desktop/browser.mjs` |
 | Fix in-app auto-updater or mascot splash/recovery screens | `desktop/updater-core.mjs`, `desktop/updater.mjs`, `desktop/splash.mjs` |

@@ -234,6 +234,7 @@ async function loadPlugins() {
       let status = 'configured';
       let online = false;
 
+      if (plugin.desktopOnly && !process.env.CDE_DESKTOP) continue;
       if (plugin.ui?.url) {
         const probe = await probeUrl(plugin.ui.url);
         online = probe.online;
@@ -576,21 +577,6 @@ function listStyleProfiles() {
     }
   }
   return profiles;
-}
-
-async function fetchC7sSummary() {
-  const probe = await probeUrl('http://127.0.0.1:8810/api/health', 900);
-  if (!probe.online) {
-    return { online: false, message: 'c7s 本地镜像未运行（默认 127.0.0.1:8810）' };
-  }
-  try {
-    const resp = await fetch('http://127.0.0.1:8810/api/dashboard', { signal: AbortSignal.timeout(1500) });
-    if (!resp.ok) return { online: true, message: `c7s 在线（HTTP ${resp.status}）` };
-    const data = await resp.json();
-    return { online: true, data };
-  } catch {
-    return { online: true, message: 'c7s 在线，暂未读取到摘要数据' };
-  }
 }
 
 function sanitizeSlug(raw) {
@@ -1240,11 +1226,6 @@ const server = http.createServer(async (req, res) => {
         if (!res.writableEnded) res.end();
       }
       return;
-    }
-
-    if (req.method === 'GET' && pathname === '/api/c7s/summary') {
-      const summary = await fetchC7sSummary();
-      return sendJson(res, 200, summary);
     }
 
     if (req.method === 'GET' && pathname === '/logo.svg' && fs.existsSync(LOGO_PATH)) {

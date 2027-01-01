@@ -76,7 +76,7 @@ Point CDE at any local manuscript folder with `CDE_WORKSPACE=/path/to/vault`.
        │
   04 PUBLISH    Desktop Native 9-Platform Publisher (zero image host) + Embedded Shared-Session Browser
        │
-  05 LOOP       Optional companion plugins via MCP / HTTP: TrendRadar (:8080) · doocs/md (:8800) · c7s (:8810)
+  05 LOOP       Optional companion plugins via MCP / HTTP: TrendRadar (:8080) · doocs/md (:8800)
 ```
 
 CDE never forks or hard-merges companion repos. External tools attach cleanly via manifests in `plugins/*.json`:
@@ -86,7 +86,7 @@ CDE never forks or hard-merges companion repos. External tools attach cleanly vi
 | [TrendRadar](https://github.com/sansan0/TrendRadar) | `:8080` | `radar` | Multi-platform trending radar + MCP |
 | [doocs/md](https://github.com/doocs/md) | `:8800` | `publish` | Optional mobile typesetting handoff |
 | [doocs/cose](https://github.com/doocs/cose) | browser ext | `publish` | Browser-mode multi-platform sync fallback |
-| [c7s](https://github.com/elysianx138/c7s) | `:8810` | `analytics` | Local WeChat & X post-publish analytics + MCP |
+| Native WeChat review | Desktop | `analytics` | Sync in Review. Compare articles and link drafts. Agents can request read-only reports by date range or title. Results go to the selected model. |
 
 ---
 
