@@ -1,4 +1,4 @@
-# CDE Architecture (`v0.3.0`)
+# CDE Architecture (`v0.3.4`)
 
 > **Bird's-Eye View**: CDE (Creator Development Environment) is a zero-dependency Node.js ESM microkernel wrapped in a thin Electron desktop shell. It connects local Markdown vaults, multi-engine CLI AI agents, a 10-platform protocol compiler, a native zero-image-host publisher, and an embedded shared-session browser without hard-merging external tools.
 
@@ -33,20 +33,20 @@
 ## 2. Code Map
 
 ### Kernel & Agent Harness (Zero External Dependencies)
-- `server.mjs` — HTTP + SSE server (`127.0.0.1:8820`), recursive Vault scanner, folder/article CRUD, safe local image upload/serving (`safeJoin` + `realpathSync` + SVG sandbox), protocol/plugin discovery, and `/api/agent/*` SSE bridge with post-edit disk change detection.
+- `server.mjs` — HTTP + SSE server (`127.0.0.1:8820`), Vault CRUD, local images, protocols and plugins. Stores chats, preferences and attachments under `~/.cde/chats/<workspace hash>/`. Converts delimited Markdown replies into review proposals and checks the original body again on acceptance.
 - `agent-runner.mjs` — Zero-config local CLI discovery (`agy`, `claude`, `codex`, `gemini`, `opencode`), real local model catalog probing (`agy models`, `~/.codex/models_cache.json`, `opencode models`, `settings.json`), model-family grouping, effort flag mapping, Windows `.cmd` verbatim-arg spawning, and `taskkill /t /f` process-tree cleanup.
 - `tests/cde.test.mjs` — Single-command verification gate (`npm test`) covering zero-dep invariant, syntax checks, HTTP path-traversal/SVG sandbox, AST/protocol Acid Test, frontmatter, agent runner, desktop core modules, and Doc-Drift link verification.
 
 ### Native Frontend (`public/`)
 - `public/index.html` — 8-view application shell (Write, Radar, Calendar, Review, Plugins, Agents, Browser, Profile), docked swappable AI split canvas, and modals.
 - `public/styles.css` — Swiss hairline grid design system, resizable split-pane layout, custom minimal scrollbars, and Zero-Chrome component styles.
-- `public/app.js` — Application state, Vault tree & drag-and-drop, Smart Views, AI Composer (`@` refs, `/` commands, model/effort picker, auto-reload & 1-click undo), embedded browser bounds sync, and publish/updater modal controllers.
+- `public/app.js` — Application state, Vault tree, shared AI sidebar/tab, searchable conversations, local preference detection, attachments, structured quotes, message queue, quota cache, browser bounds and publish/updater controllers. It restores pending edits by article and submits accepted changes with the original body for conflict detection.
 - `public/frontmatter.js` — YAML Frontmatter parser/serializer powered by `js-yaml` (`public/vendor/oss-kit.js`), shared by `server.mjs` and browser code (preserves arbitrary nested Obsidian properties and distribution ledger).
 - `public/publish.js` — Semantic Markdown AST parser, HTML/plain-text normalizers, and relative `./image.png` asset resolver.
 - `public/protocol-compiler.js` — Deterministic per-platform compiler and Acid Test conformance checker driven by `protocols/*.json`.
 - `public/cose-bridge.js` — Browser-mode `window.postMessage` bridge for `doocs/cose` extension fallback + safe external URL guards.
 - `public/live-editor.js` — Pure Markdown block-splitting and safe Live Preview helper.
-- `public/vendor/cm6-editor.js` — Pre-built self-contained CodeMirror 6 ESM bundle (built offline via `editor-bundle/src/index.js`).
+- `public/vendor/cm6-editor.js` — Pre-built CodeMirror 6 ESM from `editor-bundle/src/index.js`. A separate read-only editor state displays draft text, deleted blocks and inline controls without triggering autosave.
 - `public/vendor/oss-kit.js` — Pre-built self-contained ESM bundle of curated open-source core libraries (`js-yaml`, `marked`, `highlight.js`, `diff`; built via `editor-bundle/src/oss-kit.js`) powering YAML Frontmatter, safe AI Markdown/code rendering, and line-level AI edit diffs.
 - `public/assets/agent-icons/antigravity.png` & `public/assets/agent-icons/gemini.png` — Official offline provider marks adapted from `stablyai/orca` (MIT).
 
@@ -92,5 +92,5 @@
 
 ### ADR-05: Zero-Config Local CLI Agents Over Built-in API-Key Billing
 - **Context**: Power creators already pay for and authenticate Antigravity (`agy`), Claude Code, Codex, Gemini CLI, or OpenCode locally.
-- **Decision**: Auto-discover local CLIs, read their real local model catalogs (`agy models`, `~/.codex/models_cache.json`, `opencode models`, `settings.json`), and invoke them directly in the article directory with native edit permissions + 1-click undo.
-- **Consequences**: Zero API-key setup and full native tool access; cold-start latency depends on the underlying CLI (motivating persistent ACP / App-Server sessions in `v0.4.0`).
+- **Decision**: Use one local Codex app-server for chat, steering and quota queries. Other agents use per-turn CLI processes. Request the linked article as a Markdown proposal for the author to review.
+- **Consequences**: CDE handles saving proposed edits even in read-only agent sessions. Native tools retain their CLI permissions.

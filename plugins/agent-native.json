@@ -1,0 +1,12 @@
+{
+  "id": "cde-agent-native",
+  "name": "CDE 内置本地多引擎智能体",
+  "slot": "agent",
+  "transport": "local-cli",
+  "builtin": true,
+  "default": true,
+  "description": "Zero-config local CLI agent plugin with native JSON streaming, session resume, lightweight thinking chain, and tool progress across Antigravity, Codex, Claude Code, Gemini, and OpenCode.",
+  "hooks": {
+    "on_chat": ["stream_native_json", "resume_session"]
+  }
+}

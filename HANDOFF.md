@@ -6,14 +6,14 @@
 
 ## 1. SBAR Snapshot
 
-- **Situation**: `v0.3.3` is releasing on `main` (pure Obsidian Vault flat `*.md` + `./assets/` storage, Obsidian compact single-line file tree, unified multi-tab workspace + Orca-style `+` Omni Tab Launcher, centered writing paper + collapsible Properties, lightweight right AI sidebar, and creator-friendly Chinese `CHANGELOG.md` updater notes). All test suites pass (`npm test`).
+- **Situation**: v0.3.4 adds shared chat history and structured quotes to the sidebar and workspace tab. In the linked article, CodeMirror previews streamed drafts and offers inline review. Pending changes are stored with the local chat. Only accepted edits reach the Vault.
 - **Background**: CDE is a zero-dependency Node.js ESM microkernel (`server.mjs`, `127.0.0.1:8820`) wrapped in a thin Electron 35 shell (`desktop/`). Core pillars shipped in `v0.3.0`: Obsidian-style Vault + YAML Frontmatter, CodeMirror 6 Live Preview, 10-platform Protocol Compiler + Acid Test, 9-platform zero-image-host Desktop Publisher, shared-session `WebContentsView` Embedded Browser, and Orca-style zero-config local CLI Agent split canvas (`agy`, `claude`, `codex`, `gemini`, `opencode`).
 - **Assessment**:
-  - Local CLI agents currently spawn per turn (reliable & zero-dep, but cold-starts take 10–30s when user CLIs reconnect MCP servers).
+  - Codex chat, mid-turn steering and quota reads share a persistent stdio app-server. Other local agents still spawn per turn. Follow-ups wait in a per-chat queue.
   - Native `WebContentsView` renders above HTML DOM — any new modal/overlay in `public/app.js` MUST call `syncBrowserViewportBounds()` on open and close.
   - Packaged Electron apps copy `server.mjs` and `agent-runner.mjs` via `desktop/package.json` `extraResources`; any new root `.mjs` imported by `server.mjs` MUST be added there or desktop startup will crash.
 - **Recommendation (Next Milestone — `v0.4.0`)**:
-  1. Persistent ACP / App-Server agent sessions (`agy acp`, `codex app-server`, `claude stream-json`) for sub-second streaming, collapsible Thinking/Tool-call cards, and inline Diff accept/reject.
+  1. Evaluate persistent sessions for the other CLIs. Preserve the `<cde-draft>` output protocol and the original-body check on every acceptance.
   2. Desktop Protocol DOM Inspector to audit live platform editor selectors against `protocols/*.json`.
 
 ---
@@ -25,6 +25,7 @@
 | Change HTTP routes, Vault FS, image upload, SSE chat | `server.mjs` |
 | Add/fix CLI agents, model discovery, effort flags, Windows spawn | `agent-runner.mjs` |
 | Modify UI layout, AI composer, Vault tree, browser pane, modals | `public/index.html`, `public/app.js`, `public/styles.css` |
+| Change inline AI review, draft preview, or per-change acceptance | `public/app.js`, `editor-bundle/src/index.js`, `server.mjs` |
 | Fix YAML Frontmatter parsing, status, or distribution ledger | `public/frontmatter.js` |
 | Fix Markdown AST, platform formatting, or Acid Test rules | `public/publish.js`, `public/protocol-compiler.js`, `protocols/*.json`, `fixtures/kitchen-sink.md` |
 | Edit CodeMirror 6 or curated OSS kit (`js-yaml`, `marked`, `highlight.js`, `diff`) | `editor-bundle/src/index.js`, `editor-bundle/src/oss-kit.js` → `public/vendor/cm6-editor.js`, `public/vendor/oss-kit.js` |
@@ -50,9 +51,9 @@
 
 1. **Windows `.cmd` spawning**: `claude`, `codex`, `gemini`, `opencode` are `.cmd` shims on Windows; always spawn via `cmd.exe /d /s /c` with `windowsVerbatimArguments: true` and terminate via `taskkill /pid <pid> /t /f`.
 2. **Verified CLI flags (tested live)**:
-   - `agy`: native `.exe`; requires `--print <prompt>` in argv (not stdin); `--output-format text --mode accept-edits --model <id>`.
-   - `codex`: `exec --skip-git-repo-check -s workspace-write -m <slug> -c model_reasoning_effort=<level> -` (no `--full-auto`, no quotes around effort).
-   - `claude`: `-p --output-format text --permission-mode acceptEdits --model <alias> --effort <level>`.
+   - `agy` passes `--print <prompt>` in argv. Both agy and Claude use `stream-json`.
+   - Codex uses `app-server` with `thread/start`, `thread/resume`, `turn/start` and `turn/steer`. Keep quota reads off the click path.
+   - Session IDs are scoped to a conversation, provider and model. Keep chat data outside the Vault because Electron's loopback port changes on restart.
 3. **Never hardcode model versions**: Read real catalogs (`agy models`, `~/.codex/models_cache.json`, `opencode models`, `~/.claude/settings.json`).
 4. **Node 24 SSE abort**: Listen on `res.on('close')` with `!res.writableEnded`, NOT `req.on('close')`.
 5. **Loopback / SSRF guard**: `isLoopbackHostname()` in `desktop/publisher-core.mjs` must block `localhost.`, `[::]`, `[::1]`, and IPv4-mapped IPv6 (`::ffff:7f00:1`, `::ffff:0:0`).
