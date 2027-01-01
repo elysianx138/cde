@@ -7,9 +7,12 @@ import { collectWechat } from './wechat-report.mjs';
 
 const origin = 'https://mp.weixin.qq.com';
 
-async function sync(previous) {
+async function sync(previous, signal) {
+  signal.throwIfAborted();
   const win = new BrowserWindow({ parent: BrowserWindow.getFocusedWindow() ?? undefined, show: false, width: 1040, height: 760, title: '登录公众号',
     webPreferences: { partition: DESKTOP_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const cancel = () => { if (!win.isDestroyed()) win.destroy(); };
+  signal.addEventListener("abort", cancel, {once:true});
   const wc = win.webContents;
   wc.setUserAgent(sanitizeChromeUserAgent(wc.getUserAgent()));
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -55,7 +58,8 @@ async function sync(previous) {
     return { ...report, account };
   } finally {
     clearTimeout(timer);
-    if (!win.isDestroyed()) win.destroy();
+    signal.removeEventListener("abort", cancel);
+    cancel();
   }
 }
 
@@ -79,7 +83,7 @@ export async function reviewMetadata(directory, workspace, change) {
 
 export function createAnalytics(directory) {
   let busy = false;
-  return async (workspace, refresh) => {
+  return async (workspace, refresh, signal) => {
     const key = createHash('sha256').update(workspace).digest('hex');
     const file = path.join(directory, 'wechat-' + key + '.json');
     async function load() {
@@ -93,8 +97,10 @@ export function createAnalytics(directory) {
     if (busy) throw new Error('正在同步公众号');
     busy = true;
     try {
-      const report = await sync(await load());
+      const report = await sync(await load(), signal);
+      signal.throwIfAborted();
       await writeFile(file + '.tmp', JSON.stringify(report), { mode: 0o600 });
+      signal.throwIfAborted();
       await rename(file + '.tmp', file);
       return report;
     } finally { busy = false; }

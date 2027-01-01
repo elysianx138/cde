@@ -32,6 +32,12 @@
 
 ## 2. Code Map
 
+See [plugin migration](PLUGIN_ARCHITECTURE.md) for the baseline audit, implemented contracts and remaining boundaries.
+- `plugin-host.mjs` validates local packages and persists per-Vault policy. `server.mjs` filters connector probes and gates routes. `desktop/main.mjs` acknowledges policy changes and owns native resources. `style-plugin.mjs` reads writing profiles on demand.
+- `public/plugin-catalog.js` maps official IDs to views, shortcuts and connectors. `public/plugin-runtime.js` owns activation, cancellation and teardown. `public/plugin-center.js` manages discovery and switches. `public/local-plugin.js` displays data-only templates such as `examples/brief.cde.json`.
+- `public/profile-plugin.js`, `public/calendar-plugin.js` and `public/radar-plugin.js` own optional views. `public/files-plugin.js` renders the tree and `public/editor-plugin.js` owns CodeMirror.
+- `public/assistant-plugin.js` owns streamed turns and uses the scoped services of `public/review-plugin.js`. `public/browser-plugin.js` owns browser controls and `public/distribution-plugin.js` owns publication UI and queue orchestration.
+
 ### Kernel & Agent Harness (Zero External Dependencies)
 - `server.mjs` — HTTP + SSE server (`127.0.0.1:8820`), Vault CRUD, local images, protocols and plugins. Stores chats, preferences and attachments under `~/.cde/chats/<workspace hash>/`. Converts delimited Markdown replies into review proposals and checks the original body again on acceptance.
 - `agent-runner.mjs` — Zero-config local CLI discovery (`agy`, `claude`, `codex`, `gemini`, `opencode`), real local model catalog probing (`agy models`, `~/.codex/models_cache.json`, `opencode models`, `settings.json`), model-family grouping, effort flag mapping, Windows `.cmd` verbatim-arg spawning, and `taskkill /t /f` process-tree cleanup.
@@ -40,7 +46,7 @@
 ### Native Frontend (`public/`)
 - `public/index.html` — 8-view application shell (Write, Radar, Calendar, Review, Plugins, Agents, Browser, Profile), docked swappable AI split canvas, and modals.
 - `public/styles.css` — Swiss hairline grid design system, resizable split-pane layout, custom minimal scrollbars, and Zero-Chrome component styles.
-- `public/app.js` — Application state, Vault tree, shared AI sidebar/tab, searchable conversations, local preference detection, attachments, structured quotes, message queue, quota cache, browser bounds and publish/updater controllers. It restores pending edits by article and submits accepted changes with the original body for conflict detection.
+- `public/app.js` — Host bindings, workspace state, shared AI sidebar/tab, searchable conversations, local preference detection, attachments, structured quotes, message queue, quota cache, browser bounds and update controller. It restores pending edits by article and submits accepted changes with the original body for conflict detection.
 - `public/frontmatter.js` — YAML Frontmatter parser/serializer powered by `js-yaml` (`public/vendor/oss-kit.js`), shared by `server.mjs` and browser code (preserves arbitrary nested Obsidian properties and distribution ledger).
 - `public/publish.js` — Semantic Markdown AST parser, HTML/plain-text normalizers, and relative `./image.png` asset resolver.
 - `public/protocol-compiler.js` — Deterministic per-platform compiler and Acid Test conformance checker driven by `protocols/*.json`.
@@ -61,11 +67,11 @@
 - `desktop/browser-core.mjs` & `desktop/browser.mjs` — Multi-tab `WebContentsView` embedded browser sharing `persist:cde-platforms`, iframe/redirect navigation guards, and 9-platform Launchpad.
 - `desktop/updater-core.mjs` & `desktop/updater.mjs` — SemVer comparison, pinned GitHub Release download allowlist, SHA-256 digest verification, and OS installer launcher.
 - `desktop/splash.mjs` — Zero-blank-screen mascot splash and crash/load-failure recovery screens.
-- `desktop/package.json` — Electron 35 + `electron-builder` packaging manifest (`extraResources` bundles `server.mjs`, `agent-runner.mjs`, `public/`, `plugins/`, `protocols/`, `fixtures/`, `assets/`).
+- `desktop/package.json` — Electron 35 + `electron-builder` packaging manifest (`extraResources` bundles `server.mjs`, `plugin-host.mjs`, `style-plugin.mjs`, `agent-runner.mjs`, `public/`, `plugins/`, `protocols/`, `fixtures/`, `assets/`).
 
 ### Protocols, Plugins & Fixtures
 - `protocols/README.md` & `protocols/*.json` — Declarative formatting & desktop publishing protocols for 10 platforms (`wechat`, `zhihu`, `toutiao`, `juejin`, `csdn`, `baijiahao`, `sohu`, `wangyihao`, `xiaohongshu`, `x`).
-- `plugins/*.json` — External companion manifests declaring `id`, `name`, `slot`, and `transport`.
+- `plugins/*.json` — Built-in and external integration manifests declaring `id`, `name`, `slot`, and `transport`. The kernel currently detects availability; individual features still own their wiring.
 - `fixtures/kitchen-sink.md` — Built-in Acid Test manuscript exercising every Markdown construct and local image path.
 
 ---

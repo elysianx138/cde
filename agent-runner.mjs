@@ -920,7 +920,8 @@ function spawnCli(execPath, finalArgs, { cwd, env, platform, promptFlag }) {
 }
 
 // One stdio process serves Codex chat and quota reads. Each notification belongs to one thread.
-let codexConnection;
+let codexConnection, stopCodex;
+export function disconnectCodex() { stopCodex?.(); }
 const activeTurns = new Map();
 
 function connectCodex() {
@@ -952,10 +953,12 @@ function connectCodex() {
   const close = () => {
     if (codexConnection !== ready) return;
     codexConnection = null;
+    stopCodex = null;
     const err = new Error('Codex 连接中断，请重试');
     for (const resolve of pending.values()) resolve(null, err);
     for (const run of activeTurns.values()) run.end(err);
   };
+  stopCodex = () => { close(); killProcessTree(child); };
   child.once('close', close);
   child.once('error', close);
   createInterface({ input: child.stdout }).on('line', line => {

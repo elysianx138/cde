@@ -4,7 +4,7 @@ export function createSource(root, api) {
 const document = root;
 let db;
 let report;
-const bridge = window.cdeDesktop;
+const bridge = api.bridge;
 function fromReport(data) {
   if (data?.db) return data.db;
   return {
@@ -31,7 +31,8 @@ return {
       const summary = summarizeDashboard(db, 'wechat');
       const hasData = summary.articles.length > 0;
       document.querySelector('#mainDashboard').hidden = !hasData;
-      for (const id of ['askCde', 'btnExport']) root.getElementById(id).hidden = !hasData;
+      root.getElementById('askCde').hidden = !hasData || !api.ask;
+      root.getElementById('btnExport').hidden = !hasData;
       document.querySelector('#reportKind').textContent = report?.mock ? '模拟数据' : report?.partial ? '部分数据' : '';
       empty.hidden = hasData;
       empty.textContent = report ? '近 180 天暂无文章统计' : '点击「同步」读取公众号统计。';

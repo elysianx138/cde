@@ -47,6 +47,14 @@
         "to": "kernel/server.mjs"
       },
       {
+        "from": "../style-plugin.mjs",
+        "to": "kernel/style-plugin.mjs"
+      },
+      {
+        "from": "../plugin-host.mjs",
+        "to": "kernel/plugin-host.mjs"
+      },
+      {
         "from": "../agent-runner.mjs",
         "to": "kernel/agent-runner.mjs"
       },

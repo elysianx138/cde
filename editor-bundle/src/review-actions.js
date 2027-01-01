@@ -29,7 +29,8 @@ export function attachActions(root, api, state, markdown, redraw) {
     panel.hidden = !items.length;
     panel.replaceChildren('已选 ' + items.length + ' 篇');
     if (items.length > 1) panel.append(button(comparing ? '收起对比' : '对比数据', () => { comparing = !comparing; compare(); }));
-    panel.append(button('AI 分析', () => ask(items)), button('清空', () => { selected.clear(); redraw(); }));
+    if (api.ask) panel.append(button('AI 分析', () => ask(items)));
+    panel.append(button('清空', () => { selected.clear(); redraw(); }));
     if (!comparing || items.length < 2) return;
     const table = document.createElement('table');
     const header = table.insertRow();
@@ -81,11 +82,12 @@ export function attachActions(root, api, state, markdown, redraw) {
         await api.bind(mock, a.slug, select.value);
         redraw();
       };
-      bar.append(select);
+      if (api.editor) bar.append(select);
       if (linked && drafts.some(d => d.slug === linked)) bar.append(button('打开原稿', () => api.open(linked)));
       const link = tr.nextElementSibling.querySelector('a[href]');
+      if (link && !api.browser) link.hidden = true;
       if (link) link.onclick = e => { e.preventDefault(); api.browse(link.href); };
-      bar.append(button('AI 分析', () => ask([a])),button('延伸选题', () => ask([a], true)));
+      if (api.ask) bar.append(button('AI 分析', () => ask([a])),button('延伸选题', () => ask([a], true)));
       tr.nextElementSibling.querySelector('td').prepend(bar);
     });
   }};

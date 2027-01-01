@@ -347,14 +347,6 @@
 
       <!-- CALENDAR VIEW -->
       <section class="view cal-view" id="view-calendar">
-        <header class="page-head">
-          <h1>日历</h1>
-          <span class="muted" id="calendarMonth">—</span>
-        </header>
-        <div class="cal-head">
-          <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
-        </div>
-        <div class="cal-grid" id="calendarGrid"></div>
       </section>
 
       <section class="view review-view" id="view-review"></section>
@@ -365,7 +357,7 @@
           <h1>插件</h1>
           <button class="tb-btn" id="btnRefreshPlugins" type="button">重新检测</button>
         </header>
-        <div class="ledger" id="pluginsList"></div>
+        <div id="pluginsList"></div>
       </section>
 
       <!-- AGENTS CONFIG VIEW (Orca-style zero-config local CLI management) -->
@@ -423,35 +415,6 @@
 
       <!-- PROFILE VIEW (Personal creation heatmap, zero slogans) -->
       <section class="view profile-view" id="view-profile">
-        <header class="page-head">
-          <h1>我的</h1>
-          <span class="muted" id="profileMeta">—</span>
-        </header>
-
-        <div class="profile-body">
-          <section class="heat-band" aria-label="近一年创作热力图">
-            <div class="band-head heat-head">
-              <div class="heat-title-row">
-                <h2>近一年创作热力图</h2>
-                <span class="heat-stats" id="heatStats">—</span>
-              </div>
-              <div class="heat-legend" aria-hidden="true">
-                <span>少</span>
-                <i class="hm-lv0"></i>
-                <i class="hm-lv1"></i>
-                <i class="hm-lv2"></i>
-                <i class="hm-lv3"></i>
-                <i class="hm-lv4"></i>
-                <span>多</span>
-              </div>
-            </div>
-            <div class="heat-frame">
-              <div class="heat-scroll" id="heatChart"></div>
-            </div>
-            <div class="heat-detail" id="heatDetail" hidden></div>
-            <p class="heat-note">按本地稿件修改日期统计 · 点击方格查看当天记录</p>
-          </section>
-        </div>
       </section>
     </div>
 

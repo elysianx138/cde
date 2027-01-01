@@ -26,8 +26,8 @@ const ICON_PATH = path.join(__dirname, 'build', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 const MAX_STDERR_CHARS = 8192;
 
-const analytics = createAnalytics(app.getPath('userData'));
-const publisher = createDesktopPublisher({
+let analytics, publisher, embeddedBrowser;
+const getPublisher = () => publisher ??= createDesktopPublisher({
   protocolsDir: PROTOCOLS_DIR,
   iconPath: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
   getArticlesDir: () => currentWorkspace || '',
@@ -42,7 +42,7 @@ const updater = createDesktopUpdater({
   },
 });
 
-const embeddedBrowser = createEmbeddedBrowser({
+const getBrowser = () => embeddedBrowser ??= createEmbeddedBrowser({
   getMainWindow: () => mainWindow,
   onStateChange(snapshot) {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -220,9 +220,19 @@ async function startKernel(workspaceRoot, shouldCommit = () => true) {
       CDE_WORKSPACE: workspaceRoot,
       CDE_VERSION: app.getVersion(),
     },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
 
+  proc.disabled = new Set(['browser','publish','review']);
+  proc.on('message', msg => {
+    if (msg?.type !== 'plugin-policy' || !Array.isArray(msg.disabled)) return;
+    const next = new Set(msg.disabled);
+    if (kernelProc === proc) {
+      for (const id of next) if (!proc.disabled.has(id)) releaseFeature(id);
+    }
+    proc.disabled = next;
+    if (proc.connected) proc.send({type:'plugin-ack', version:msg.version});
+  });
   let stderrBuf = '';
   proc.stderr?.on('data', (chunk) => {
     stderrBuf = appendStderr(stderrBuf, chunk);
@@ -242,6 +252,7 @@ async function startKernel(workspaceRoot, shouldCommit = () => true) {
 
   // Only swap live references and stop the previous kernel once the new one is healthy.
   const prevProc = kernelProc;
+  if (prevProc) releaseWorkspace();
   kernelProc = proc;
   kernelPort = port;
   currentWorkspace = workspaceRoot;
@@ -249,6 +260,7 @@ async function startKernel(workspaceRoot, shouldCommit = () => true) {
 
   proc.once('exit', (code) => {
     if (kernelProc === proc) {
+      releaseWorkspace();
       kernelProc = null;
       kernelPort = null;
     }
@@ -316,12 +328,11 @@ async function chooseWorkspace() {
     if (seq !== switchSeq || res.canceled || !res.filePaths.length) return;
     const next = res.filePaths[0];
     if (mainWindow && !mainWindow.isDestroyed()) {
-      embeddedBrowser.setBounds({ visible: false });
+      embeddedBrowser?.setBounds({ visible: false });
       mainWindow.loadURL(getSplashUrl('正在切换工作区…')).catch(() => {});
     }
     const url = await startKernel(next, () => seq === switchSeq);
     if (!url || seq !== switchSeq || isQuitting) return;
-    publisher.cancelPublish();
     writeConfig({ ...readConfig(), workspaceRoot: next });
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.loadURL(url).catch(() => {});
@@ -436,6 +447,30 @@ function isTrustedKernelIpc(event) {
   return isSameKernelOrigin(frame.url);
 }
 
+let reviewController = new AbortController();
+function releaseFeature(id) {
+  if (id === 'review') {
+    analytics = null;
+    reviewController.abort();
+    reviewController = new AbortController();
+  }
+  if (id === 'browser') {
+    embeddedBrowser?.destroy();
+    embeddedBrowser = null;
+  }
+  if (id === 'publish') {
+    publisher?.cancelPublish();
+    publisher?.closeAll();
+    publisher = null;
+  }
+}
+function releaseWorkspace() {
+  for (const id of ['review','publish','browser']) releaseFeature(id);
+}
+function requireFeature(event, id) {
+  if (!isTrustedKernelIpc(event) || !kernelProc || kernelProc.disabled.has(id)) throw Error('插件不可用');
+}
+
 function registerPublishIpc() {
   ipcMain.handle('cde:workspace:choose', async (event) => {
     if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
@@ -445,42 +480,48 @@ function registerPublishIpc() {
 
   let metadataQueue = Promise.resolve();
   ipcMain.handle('cde:analytics:metadata', (event, change) => {
-    if (!isTrustedKernelIpc(event) || !currentWorkspace) throw new Error('Untrusted IPC origin');
+    requireFeature(event, 'review');
     const workspace = currentWorkspace;
-    const work = metadataQueue.then(() => reviewMetadata(app.getPath('userData'), workspace, change));
+    const {signal} = reviewController;
+    const work = metadataQueue.then(() => {
+      signal.throwIfAborted();
+      return reviewMetadata(app.getPath('userData'), workspace, change);
+    });
     metadataQueue = work.catch(() => {});
     return work;
   });
 
   ipcMain.handle('cde:analytics:wechat', async (event, refresh) => {
-    if (!isTrustedKernelIpc(event) || !currentWorkspace) throw new Error('Untrusted IPC origin');
-    return analytics(currentWorkspace, refresh === true);
+    requireFeature(event, 'review');
+    analytics ??= createAnalytics(app.getPath('userData'));
+    return analytics(currentWorkspace, refresh === true, reviewController.signal);
   });
 
   ipcMain.handle('cde:publish:check', async (event, platformIds) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    requireFeature(event, 'publish');
     const list = Array.isArray(platformIds) ? platformIds.map((x) => String(x)) : [];
-    return publisher.checkPlatforms(list);
+    return getPublisher().checkPlatforms(list);
   });
 
   ipcMain.handle('cde:publish:open', async (event, platformId) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return publisher.openPlatform(String(platformId || ''));
+    requireFeature(event, 'publish');
+    return getPublisher().openPlatform(String(platformId || ''));
   });
 
   ipcMain.handle('cde:publish:run', async (event, tasks) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
+    requireFeature(event, 'publish');
     const list = Array.isArray(tasks) ? tasks : [];
-    return publisher.publishMany(list, (item) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
+    const active = getPublisher();
+    return active.publishMany(list, (item) => {
+      if (publisher === active && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('cde:publish:progress', item);
       }
     });
   });
 
   ipcMain.handle('cde:publish:cancel', async (event) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return publisher.cancelPublish();
+    requireFeature(event, 'publish');
+    return getPublisher().cancelPublish();
   });
 
   ipcMain.handle('cde:update:get', async (event) => {
@@ -509,38 +550,38 @@ function registerPublishIpc() {
   });
 
   ipcMain.handle('cde:browser:state', async (event) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return embeddedBrowser.getState();
+    requireFeature(event, 'browser');
+    return getBrowser().getState();
   });
 
   ipcMain.handle('cde:browser:new-tab', async (event, url) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return embeddedBrowser.newTab(typeof url === 'string' ? url : '');
+    requireFeature(event, 'browser');
+    return getBrowser().newTab(typeof url === 'string' ? url : '');
   });
 
   ipcMain.handle('cde:browser:activate-tab', async (event, tabId) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return embeddedBrowser.activateTab(String(tabId || ''));
+    requireFeature(event, 'browser');
+    return getBrowser().activateTab(String(tabId || ''));
   });
 
   ipcMain.handle('cde:browser:close-tab', async (event, tabId) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return embeddedBrowser.closeTab(String(tabId || ''));
+    requireFeature(event, 'browser');
+    return getBrowser().closeTab(String(tabId || ''));
   });
 
   ipcMain.handle('cde:browser:navigate', async (event, input) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return embeddedBrowser.navigate(String(input ?? ''));
+    requireFeature(event, 'browser');
+    return getBrowser().navigate(String(input ?? ''));
   });
 
   ipcMain.handle('cde:browser:nav-action', async (event, action) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return embeddedBrowser.navAction(String(action || ''));
+    requireFeature(event, 'browser');
+    return getBrowser().navAction(String(action || ''));
   });
 
   ipcMain.handle('cde:browser:bounds', async (event, payload) => {
-    if (!isTrustedKernelIpc(event)) throw new Error('Untrusted IPC origin');
-    return embeddedBrowser.setBounds(payload);
+    requireFeature(event, 'browser');
+    return getBrowser().setBounds(payload);
   });
 }
 
@@ -642,7 +683,7 @@ function createWindow(initialUrl = null) {
     }
 
     const retryUrl = kernelPort ? `http://127.0.0.1:${kernelPort}/` : '';
-    embeddedBrowser.setBounds({ visible: false });
+    embeddedBrowser?.setBounds({ visible: false });
     win.loadURL(getRecoveryUrl({
       title: '本地工作区加载失败',
       detail: `${errorDescription || '无法连接到本地内核'} (code ${errorCode})。请点击下方重试，或重启 CDE。`,
@@ -657,7 +698,7 @@ function createWindow(initialUrl = null) {
       retryTimer = null;
     }
     const retryUrl = kernelPort ? `http://127.0.0.1:${kernelPort}/` : '';
-    embeddedBrowser.setBounds({ visible: false });
+    embeddedBrowser?.setBounds({ visible: false });
     win.loadURL(getRecoveryUrl({
       title: '页面渲染进程意外中断',
       detail: `原因：${details?.reason || 'unknown'}。你的本地稿件已安全保留，点击下方即可恢复。`,
@@ -670,8 +711,8 @@ function createWindow(initialUrl = null) {
       clearTimeout(retryTimer);
       retryTimer = null;
     }
-    publisher.cancelPublish();
-    embeddedBrowser.detachAll();
+    publisher?.cancelPublish();
+    embeddedBrowser?.detachAll();
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -738,8 +779,7 @@ if (!gotLock) {
       startupUpdateTimer = null;
     }
     updater.destroy();
-    embeddedBrowser.destroy();
-    publisher.closeAll();
+    releaseWorkspace();
     stopKernel();
   });
 

@@ -3464,3 +3464,32 @@ body.resizing * {
 }
 
 #view-review { padding: 0; overflow: auto; }
+
+[hidden] { display:none!important }
+.pc-tools,.pc-tabs,.pc-grid footer {display:flex;gap:6px;align-items:center}
+.pc-tools {margin:18px 0;flex-wrap:wrap;gap:14px}
+.pc-tools input,.pc-tools select,.pc-grid button,.pc-tabs button {font:inherit;background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:6px 10px;color:var(--t2)}
+.pc-tools input {flex:1;min-width:150px}
+.pc-tabs button {border-color:transparent}
+.pc-tabs [aria-pressed=true],.pc-grid button:hover,.pc-tabs button:hover {background:var(--chrome);color:var(--t1)}
+.pc-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(315px,100%),1fr));gap:12px}
+.pc-grid article {display:grid;grid-template-columns:36px 1fr auto;align-items:center;gap:12px;padding:17px;border:1px solid var(--line);border-radius:8px;min-height:104px}
+.pc-grid svg {width:34px;height:34px;background:var(--chrome);padding:6px;border-radius:8px}
+.pc-grid strong {font-weight:600;font-size:14px}
+.pc-grid p {color:var(--t2);font-size:12px;margin:4px 0 0}
+.pc-grid footer {flex-direction:column;align-items:stretch}
+.pc-grid button {cursor:pointer;padding:4px 9px;font-size:12px}
+
+.without-files .write-view.active { grid-template-columns: 0 minmax(0,1fr); }
+.without-files #listPane { visibility:hidden; overflow:hidden; }
+.without-editor [data-folder-new], .without-files #btnToggleSheets, .without-editor :is(#editorDocBody,#btnEditorMode,#btnTogglePreview,#btnCopyMd,#btnOpenDoocs,#btnNewArticle,[data-launch="new-article"],#sbWords,#sbImages,#sbReadTime),
+.without-ai :is(#btnToggleAgent,#aiDrawer), .without-publish :is(#btnTogglePreview,#btnOpenDoocs) {display:none!important}
+
+.pc-tools > button,.local-plugin button {background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:6px 10px;cursor:pointer}
+.local-plugin {width:min(600px,85vw);border:1px solid var(--line);border-radius:10px;padding:22px}
+.local-plugin::backdrop {background:#1114}
+.local-plugin iframe {width:100%;height:32vh;border:0}
+.local-plugin label {display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-bottom:12px}
+.local-plugin input {padding:5px;border:1px solid var(--line)}
+.local-plugin button {margin-right:8px}
+.pc-grid strong,.pc-grid p {overflow-wrap:anywhere}
