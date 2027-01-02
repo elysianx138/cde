@@ -1,4 +1,5 @@
 import { summarizeDashboard } from 'c7s-summary';
+import { queryReport } from '../../public/review-query.js';
 
 export function createSource(root, api) {
 const document = root;
@@ -45,6 +46,12 @@ return {
   async sync() {
     await bridge.wechatReport(true);
     return { refresh: true };
+  },
+  aiContext(items, range) {
+    if (!report?.rows?.length || report.mock) return null;
+    const ids = new Set(items.map(article => article.platforms.wechat?.platformArticleId));
+    const rows = report.rows.filter(row => ids.has(row.id));
+    return queryReport({ ...report, rows }, { range }, localStorage.getItem('c7s-privacy') === 'on');
   },
   label(text) {
     return report?.mock ? '模拟数据，仅用于演示。\n' + text.replaceAll('真实数据', '模拟数据').replaceAll('Verified', 'Demo') :

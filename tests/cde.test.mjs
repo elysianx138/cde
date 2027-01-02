@@ -1939,6 +1939,41 @@ test('desktop review joins WeChat rows by id, strips session parameters and keep
   assert.equal(sameDay.db.snapshots.length, 2);
 });
 
+test('WeChat snapshots and AI queries distinguish absent counters from explicit zero', async () => {
+  const now = Date.parse('2026-12-30T12:00:00Z');
+  const article = (id, stats = {}) => ({ appmsgid:id, title:'文章 ' + id, create_time:now / 1000, ...stats });
+  const get = async (endpoint, params) => {
+    if (endpoint === '/misc/appmsganalysis') {
+      const fields = Object.entries({msgid:'43', title:'文章 43', ref_date:'2026-12-30', read_user:0})
+        .map(([key,value]) => ({key,value}));
+      return {tables:[{lines:[{fields}]}]};
+    }
+    if (endpoint === '/cgi-bin/appmsgpublish') {
+      const appmsgex = [article(41, {read_num:'', stat:{share_num:null}}),
+        article(42, {read_num:'0', share_num:0, like_num:0, comment_num:0}),
+        article(43, {read_num:99, share_num:'7'})];
+      return {publish_page:{total_count:3,publish_list:appmsgex.map(item => ({publish_info:{appmsgex:[item]}}))}};
+    }
+    if (endpoint === '/misc/useranalysis') return params.has('action') ? {genders:[{name:'男', count:1}]}
+      : {list:[{cumulate_user:1}]};
+    return {summary:{income:1}};
+  };
+  const previous = {rows:[{id:'41',readers:0,shares:0,likes:0,comments:0}]};
+  const result = await collectWechat(get, previous, now, async () => {});
+  const keys = ['readers','shares','likes','comments'];
+  const row = id => result.rows.find(item => item.id === id);
+  assert.deepEqual(keys.map(key => row('41')[key]), [null,null,null,null]);
+  assert.deepEqual(keys.map(key => row('42')[key]), [0,0,0,0]);
+  assert.deepEqual([row('43').readers,row('43').shares], [0,7]);
+  assert.deepEqual(result.db.snapshots.find(item => item.platformArticleId === '41').metrics,
+    {views:null,likes:null,comments:null,shares:null,followers:null,completionRate:null});
+  assert.equal(result.partial, true);
+  const query = keyword => JSON.parse(queryReport(result, {range:'all',keyword}, true, now));
+  assert.equal(query('41').readers, null);
+  assert.equal(query('42').readers, 0);
+  assert.deepEqual(query('41').rows[0].slice(2), [null,null,null,null,null,null]);
+});
+
 test('agent reports enforce scoped queries and privacy, and never pass the underlying session or raw records', () => {
   const query = parseQuery('<cde-report>7d|写作</cde-report>');
   assert.equal(parseQuery('example <cde-report>all</cde-report>'), null);

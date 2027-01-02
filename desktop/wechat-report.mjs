@@ -44,8 +44,9 @@ export async function collectWechat(get, previous, now = Date.now(), pause = del
       row.url = publicUrl(a.url);
       row.likes = a.likes;
       row.comments = a.comments;
-      row.readers = a.views || row.readers || 0;
-      row.shares = a.shares || row.shares || 0;
+      // Prefer the batch report. Use the publish list only for metrics absent from it.
+      row.readers ??= a.views;
+      row.shares ??= a.shares;
       items.set(id, row);
     }
     begin += parsed.rawListCount;
@@ -80,10 +81,14 @@ export async function collectWechat(get, previous, now = Date.now(), pause = del
     s.capturedAt.slice(0,10) !== report.updatedAt.slice(0,10) && s.capturedAt.slice(0,10) >= date(90));
   const rows = [...items.values()].sort((a,b) => b.date.localeCompare(a.date));
   for (const r of rows) {
-    for (const key of ['completion','shares','readers','follows','likes','comments','url']) r[key] ??= old.get(r.id)?.[key] ?? null;
+    for (const key of ['completion','follows','url']) r[key] ??= old.get(r.id)?.[key] ?? null;
+    for (const key of ['readers','shares','likes','comments']) r[key] ??= null;
     snapshots.push({source:'desktop',platform:'wechat',articleSlug:'ext:wechat:'+r.id,platformArticleId:r.id,
       title:r.title,publishedAt:r.date,url:r.url,capturedAt:report.updatedAt,metrics:{views:r.readers,likes:r.likes,
         comments:r.comments,shares:r.shares,followers:r.follows,completionRate:r.completion}});
+  }
+  if (rows.some(row => ['readers','shares','likes','comments'].some(key => row[key] === null))) {
+    warnings.push('部分文章统计缺失');
   }
   const log = {platform:'wechat',capturedAt:report.updatedAt,source:warnings.length ? warnings.join('、') : '桌面同步',accepted:rows.length};
   return {updatedAt:report.updatedAt, partial:!!warnings.length, rows, db:{updatedAt:report.updatedAt,snapshots,
