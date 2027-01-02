@@ -1,6 +1,7 @@
 import { createCoseBridge, buildCosePayload, extractPlainDesc, safeExternalUrl, safePublicThumb } from './cose-bridge.js';
 import { checkProtocolConformance, compileForProtocol } from './protocol-compiler.js';
 import { parseMarkdownAst } from './publish.js';
+import { platformIconPath } from './platform-icons.js';
 
 export async function activate({own, signal, attach, loadProtocols, state, $, enabled, hasEditor, esc,
   isDesktopMode, desktopBridge, showToast, updateStatusBar, renderPlugins, closeFolderModal,
@@ -134,19 +135,6 @@ export async function activate({own, signal, attach, loadProtocols, state, $, en
     return '<span class="pub-state">待连接 COSE / 可复制</span>';
   }
 
-  const PLATFORM_ICONS = {
-    baijiahao: 'baijiahao.ico',
-    csdn: 'csdn.ico',
-    juejin: 'juejin.png',
-    sohu: 'sohu.png',
-    toutiao: 'toutiao.png',
-    wangyihao: 'wangyihao.png',
-    wechat: 'wechat.png',
-    xiaohongshu: 'xiaohongshu.ico',
-    zhihu: 'zhihu.png',
-    x: 'x.svg',
-  };
-
   const COSE_STORE_URLS = {
     chrome: 'https://chromewebstore.google.com/detail/ilhikcdphhpjofhlnbojifbihhfmmhfk',
     edge: 'https://microsoftedge.microsoft.com/addons/detail/lgjcbaepfacbaelnojpbfehnifdhajfh',
@@ -194,8 +182,7 @@ export async function activate({own, signal, attach, loadProtocols, state, $, en
   }
 
   function renderPlatformIcon(id, iconUrl = '') {
-    const local = Object.hasOwn(PLATFORM_ICONS, id) && PLATFORM_ICONS[id];
-    const src = local ? `/assets/platforms/${local}` : safeExternalUrl(iconUrl);
+    const src = platformIconPath(id) || safeExternalUrl(iconUrl);
     if (!src) return '<span class="pub-icon-img" aria-hidden="true">◎</span>';
     return `<img class="pub-icon-img" src="${esc(src)}" alt="" referrerpolicy="no-referrer" />`;
   }
