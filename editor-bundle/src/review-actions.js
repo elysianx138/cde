@@ -1,4 +1,4 @@
-export function attachActions(root, api, state, markdown, redraw) {
+export function attachActions(root, api, state, markdown, redraw, aiContext) {
   const panel = root.querySelector('#comparison');
   const selected = new Map();
   let comparing = false;
@@ -15,11 +15,11 @@ export function attachActions(root, api, state, markdown, redraw) {
     const label = (mock ? '模拟公众号' : '公众号') + ' · ';
     if (!items) {
       if (!state().scopedArticles.length) return api.toast('当前范围暂无文章');
-      return api.ask(markdown(), label + ({'7d':'近 7 天','30d':'近 30 天'}[state().range] || '全部'));
+      return api.ask(aiContext(state().scopedArticles, state().range) ?? markdown(), label + ({'7d':'近 7 天','30d':'近 30 天'}[state().range] || '全部'));
     }
     const rows = items.map(a => ({标题:a.title, 阅读:a.totals.views, 完读率:a.totals.completionRate,
       分享:a.totals.shares, 点赞:a.totals.likes, 读后关注:a.totals.followers, 备注:a.note}));
-    api.ask(label + JSON.stringify(rows), label + items.length + ' 篇', topic
+    api.ask(aiContext(items, 'all') ?? label + JSON.stringify(rows), label + items.length + ' 篇', topic
       ? '根据这篇文章的表现，延伸出三个新选题，并为最有潜力的一个拟定标题和提纲。'
       : items.length > 1 ? '比较所选文章的阅读、完读和关注转化，提出下一次可验证的选题实验。' : '分析这篇文章的表现，给出改进建议。');
   }
@@ -39,10 +39,14 @@ export function attachActions(root, api, state, markdown, redraw) {
       cell.textContent = label;
       header.append(cell);
     }
-    for (const {title, totals:m} of items) {
+    for (const {title, platforms, totals} of items) {
+      const m = platforms.wechat?.metrics ?? totals;
       const row = table.insertRow();
-      for (const val of [title,m.views,(m.completionRate*100).toFixed(1)+'%',m.shares,m.followers,
-        m.views ? (1000*m.followers/m.views).toFixed(1) : '—']) row.insertCell().textContent = val;
+      const completion = Number.isFinite(m.completionRate) ? (m.completionRate * 100).toFixed(1) + '%' : '—';
+      const perThousand = m.views > 0 && Number.isFinite(m.followers) ? (1000 * m.followers / m.views).toFixed(1) : '—';
+      for (const value of [title, m.views, completion, m.shares, m.followers, perThousand]) {
+        row.insertCell().textContent = value ?? '—';
+      }
     }
     panel.append(table);
   }
@@ -54,6 +58,12 @@ export function attachActions(root, api, state, markdown, redraw) {
     const mock = state().data.hasDemoData;
     root.querySelectorAll('tr.article-row').forEach(tr => {
       const a = page[Number(tr.dataset.rowIdx)];
+      const metrics = a.platforms.wechat?.metrics;
+      if (metrics) {
+        for (const [index, key] of [[3,'views'], [4,'likes'], [5,'shares']]) {
+          if (metrics[key] == null) tr.cells[index].textContent = '—';
+        }
+      }
       const check = document.createElement('input');
       check.type = 'checkbox';
       check.checked = selected.has(a.slug);

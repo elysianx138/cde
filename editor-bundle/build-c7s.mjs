@@ -40,7 +40,7 @@ export function mount(host, api) {
   const root = host.attachShadow({mode:'open'});
   root.innerHTML = ${JSON.stringify('<style>' + css.code + '</style>' + html)};
   const source = createSource(root, api);
-  const actions = attachActions(root, api, () => state, () => buildAiContextMarkdown(), () => renderTable(state.scopedArticles));
+  const actions = attachActions(root, api, () => state, () => buildAiContextMarkdown(), () => renderTable(state.scopedArticles), source.aiContext);
   ${dashboard}
   return { refresh: () => fetchDashboard({force:true}) };
 }`;
@@ -60,5 +60,15 @@ const parsers = names.map(name => {
   if (start < 0) throw Error('Missing c7s parser ' + name);
   return background.slice(start, background.indexOf('\n}', start) + 2);
 }).join('\n').replace("if (!msg?.title && !msg?.digest) continue","if (!msg?.appmsgid && !msg?.aid) continue");
-const parsed = await transform(parsers + '\nexport {parsePublishListJson,parseUserAttr,parseFollowerOverview,parseRevenue}', {format:'esm',minify:true});
+// The upstream picker turns absent counters into zero. Desktop snapshots preserve both states.
+const articleMetric = `function pickArticleMetric(...values) {
+  for (const value of values) {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) continue;
+    const number = Number(value);
+    if (Number.isFinite(number) && number >= 0) return number;
+  }
+  return null;
+}`;
+const nullableParsers = parsers.replace(/(views|likes|shares|comments): pickNum\(/g, '$1: pickArticleMetric(');
+const parsed = await transform(articleMetric + '\n' + nullableParsers + '\nexport {parsePublishListJson,parseUserAttr,parseFollowerOverview,parseRevenue}', {format:'esm',minify:true});
 writeFileSync(resolve(here, '../desktop/wechat-parsers.mjs'), license + parsed.code);
