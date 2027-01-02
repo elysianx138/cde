@@ -1,4 +1,5 @@
 import { safeExternalUrl } from './cose-bridge.js';
+import { platformIconPath } from './platform-icons.js';
 
 export async function activate({own, signal, attach, state, desktopBridge, $, enabled, esc,
   isBrowserSurfaceActive, isDesktopMode, showToast, syncBrowserViewportBounds}) {
@@ -8,7 +9,6 @@ export async function activate({own, signal, attach, state, desktopBridge, $, en
     const gridEl = $('browserLaunchGrid');
     const lpEl = $('browserLaunchpad');
     const urlInput = $('browserUrlInput');
-    const noteEl = $('browserSessionNote');
     if (!tabsEl || !gridEl) return;
 
     const tabs = state.browser.tabs.length
@@ -54,22 +54,22 @@ export async function activate({own, signal, attach, state, desktopBridge, $, en
     if ($('btnBrowserBack')) $('btnBrowserBack').disabled = !activeTab?.canGoBack;
     if ($('btnBrowserFwd')) $('btnBrowserFwd').disabled = !activeTab?.canGoForward;
     if (lpEl) lpEl.hidden = Boolean(isDesktopMode() && activeTab?.url);
-    if (noteEl) {
-      noteEl.textContent = isDesktopMode()
-        ? '共享桌面发布登录态 · 发文后可在此直接微调封面与发布'
-        : '浏览器预览模式点击将在新标签页打开；CDE 桌面版原生内置显示';
-    }
-
-    const platforms = state.protocols.filter((p) => p.desktop?.publishUrl);
-    gridEl.innerHTML = platforms.map((p) => {
-      let host = '';
-      try { host = new URL(p.desktop.publishUrl).hostname; } catch { host = ''; }
-      return `
-        <button class="br-lp-card" data-br-open="${esc(p.desktop.publishUrl)}" type="button">
-          <span class="br-lp-name">${esc(p.name)}</span>
-          <span class="br-lp-host">${esc(host)}</span>
-        </button>`;
-    }).join('') || '<div class="empty-line">正在加载平台列表…</div>';
+    const platforms = state.protocols.filter(p => p.desktop?.publishUrl);
+    const groups = [
+      ['内容平台', platforms.filter(p => p.group !== 'blog')],
+      ['技术博客', platforms.filter(p => p.group === 'blog')],
+    ];
+    gridEl.innerHTML = groups.filter(([, entries]) => entries.length).map(([title, entries]) => `
+      <section class="br-lp-group">
+        <h3>${title}</h3>
+        <div class="br-lp-grid">${entries.map(p => {
+          const logo = platformIconPath(p.id);
+          return `<button class="br-lp-card" data-br-open="${esc(p.desktop.publishUrl)}" type="button">
+            ${logo ? `<img src="${logo}" alt="" width="24" height="24">` : ''}
+            <span class="br-lp-name">${esc(p.name)}</span>
+          </button>`;
+        }).join('')}</div>
+      </section>`).join('');
 
     gridEl.querySelectorAll('[data-br-open]').forEach((btn) => {
       btn.addEventListener('click', () => navigateBrowser(btn.dataset.brOpen));
@@ -141,6 +141,14 @@ export async function activate({own, signal, attach, state, desktopBridge, $, en
   }
 
 
+  const searchForm = $('browserLaunchSearch');
+  const submitSearch = event => {
+    event.preventDefault();
+    const query = $('browserLaunchQuery').value.trim();
+    if (query && enabled('browser')) navigateBrowser(query);
+  };
+  searchForm.addEventListener('submit', submitSearch);
+  own(() => searchForm.removeEventListener('submit', submitSearch));
   own(() => attach(null));
   attach({renderBrowserView,navigateBrowser,applyBrowserSnapshot});
   if (desktopBridge) {
