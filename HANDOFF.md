@@ -6,15 +6,16 @@
 
 ## 1. SBAR Snapshot
 
-- **Situation**: v0.4.0 work in progress adds native WeChat reports and scoped read-only agent queries. v0.3.4 adds shared chat history and structured quotes to the sidebar and workspace tab. In the linked article, CodeMirror previews streamed drafts and offers inline review. Pending changes are stored with the local chat. Only accepted edits reach the Vault.
+- **Situation**: v0.4.0 adds per-Vault plugin controls, declarative local tools and native WeChat reports and scoped read-only agent queries. v0.3.4 adds shared chat history and structured quotes to the sidebar and workspace tab. In the linked article, CodeMirror previews streamed drafts and offers inline review. Pending changes are stored with the local chat. Only accepted edits reach the Vault.
 - **Background**: CDE is a zero-dependency Node.js ESM microkernel (`server.mjs`, `127.0.0.1:8820`) wrapped in a thin Electron 35 shell (`desktop/`). Core pillars shipped in `v0.3.0`: Obsidian-style Vault + YAML Frontmatter, CodeMirror 6 Live Preview, 10-platform Protocol Compiler + Acid Test, 9-platform zero-image-host Desktop Publisher, shared-session `WebContentsView` Embedded Browser, and Orca-style zero-config local CLI Agent split canvas (`agy`, `claude`, `codex`, `gemini`, `opencode`).
 - **Assessment**:
+  - Plugin scopes own services and disposal. Desktop policy is acknowledged over child IPC. Connector health remains separate from activation. Keep untrusted extensions data-only.
   - Desktop reports replace the external mirror. Verify login and batch responses with a real account before release.
   - Codex chat, mid-turn steering and quota reads share a persistent stdio app-server. Other local agents still spawn per turn. Follow-ups wait in a per-chat queue.
   - Native `WebContentsView` renders above HTML DOM — any new modal/overlay in `public/app.js` MUST call `syncBrowserViewportBounds()` on open and close.
   - Packaged Electron apps copy `server.mjs` and `agent-runner.mjs` via `desktop/package.json` `extraResources`; any new root `.mjs` imported by `server.mjs` MUST be added there or desktop startup will crash.
 - **Recommendation (Next Milestone — `v0.4.0`)**:
-  1. Evaluate persistent sessions for the other CLIs. Preserve the `<cde-draft>` output protocol and the original-body check on every acceptance.
+  1. Test live account cancellation, external publishing and CLI teardown in a disposable Vault. Evaluate persistent sessions for the other CLIs. Preserve the `<cde-draft>` output protocol and the original-body check on every acceptance.
   2. Desktop Protocol DOM Inspector to audit live platform editor selectors against `protocols/*.json`.
 
 ---
@@ -39,6 +40,10 @@
 | Fix in-app auto-updater or mascot splash/recovery screens | `desktop/updater-core.mjs`, `desktop/updater.mjs`, `desktop/splash.mjs` |
 | Add tests or check CI/release pipelines | `tests/cde.test.mjs`, `.github/workflows/ci.yml`, `.github/workflows/release.yml` |
 | Check architecture decisions or workspace red lines | `ARCHITECTURE.md`, `AGENTS.md` |
+| Review boundaries and extensibility | [Plugin migration](PLUGIN_ARCHITECTURE.md), `plugin-host.mjs`, `public/plugin-runtime.js`, `public/plugin-catalog.js` |
+| Change plugin center, local package schema or settings | `public/plugin-center.js`, `public/local-plugin.js`, `examples/brief.cde.json` |
+| Change files, editor, calendar, heatmap, radar or style | `public/files-plugin.js`, `public/editor-plugin.js`, `public/calendar-plugin.js`, `public/profile-plugin.js`, `public/radar-plugin.js`, `style-plugin.mjs` |
+| Change chat streaming, analytics services, browser or distribution UI | `public/assistant-plugin.js`, `public/review-plugin.js`, `public/browser-plugin.js`, `public/distribution-plugin.js` |
 
 ---
 

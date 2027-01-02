@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { createRuntime } from '../public/plugin-runtime.js';
+import { createPluginHost, validatePackage } from '../plugin-host.mjs';
+import { catalog, shortcuts } from '../public/plugin-catalog.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -279,6 +282,19 @@ test('server.mjs enforces path traversal guard, encoding validation, allowlist, 
     assert.equal(healthJson.ok, true);
     assert.equal(healthJson.version, rootPkg.version, '/api/health must report package.json version');
     assert.equal(healthJson.indexReady, true, '/api/health must report indexReady: true');
+
+    const url = 'http://127.0.0.1:' + port + '/api/extensions';
+    const setPlugin = (id, enabled, origin = 'http://127.0.0.1:' + port) => fetch(url, {
+      method:'PUT', headers:{'X-CDE-Workspace':'1', origin}, body:JSON.stringify({id,action:'toggle',enabled}),
+    });
+    assert.equal((await rawGet(port, '/api/extensions')).status,403);
+    assert.equal((await setPlugin('ai',false,'https://example.org')).status,403);
+    for (const id of ['ai','publish','style','radar']) assert.equal((await setPlugin(id,false)).status,200);
+    for (const route of ['agents','chats','protocols']) assert.equal((await rawGet(port,'/api/'+route)).status,403);
+    assert.deepEqual(JSON.parse((await rawGet(port,'/api/styles')).body).profiles,[]);
+    const manifestList = JSON.parse((await rawGet(port,'/api/plugins')).body).plugins;
+    assert.equal(manifestList.some(p=>['agent','publish','radar','style'].includes(p.slot)),false);
+    for (const id of ['ai','publish','style','radar']) assert.equal((await setPlugin(id,true)).status,200);
 
     const logo = await rawGet(port, '/logo.svg');
     assert.equal(logo.status, 200);
@@ -1984,4 +2000,115 @@ test('agent reports enforce scoped queries and privacy, and never pass the under
   const result = queryReport(report, query, true, Date.parse('2026-12-30T12:00:00Z'));
   assert.equal(JSON.parse(result).readers, 100);
   assert.doesNotMatch(result, /private|followers|其他/);
+});
+
+test('plugin lifecycle shares activation, isolates events and disposes in reverse order', async () => {
+  const rt = createRuntime();
+  const events = [];
+  const load = () => ({activate({on,own,register}) {
+    on('change',()=>events.push('event'));
+    own(()=>events.push('first'));
+    register('open',()=>42);
+    return ()=>events.push('last');
+  }});
+  for (let i=0;i<10;i++) {
+    const task = rt.activate('demo',load);
+    assert.equal(rt.activate('demo',load),task);
+    await task;
+    assert.equal(await rt.call('demo','open'),42);
+    rt.emit('change');
+    rt.stop('demo');
+    rt.emit('change');
+    await assert.rejects(rt.call('demo','open'));
+    assert.deepEqual(events.splice(0),['event','last','first']);
+  }
+  assert.equal(shortcuts.get('8'),'profile');
+  assert.equal(shortcuts.get('3'),'calendar');
+});
+
+test('failed, timed out and stale activations cannot register or overwrite a replacement', async () => {
+  const rt = createRuntime({timeout:100});
+  await assert.rejects(rt.activate('a',()=>({activate({register}) {
+    register('x',()=>1);
+    register('x',()=>2);
+  }})),/重复注册/);
+  await assert.rejects(rt.activate('a',()=>Promise.reject(Error('missing'))),/missing/);
+  await assert.rejects(rt.activate('a',()=>new Promise(()=>{})),/超时/);
+  let finish;
+  const wait = new Promise(resolve=>{finish=resolve;});
+  let started;
+  const boot = new Promise(resolve=>{started=resolve;});
+  const stale = rt.activate('a',()=>({async activate({register}) {
+    started();
+    await wait;
+    register('x',()=>0);
+  }}));
+  await boot;
+  rt.stopAll();
+  await assert.rejects(stale);
+  await rt.activate('a',()=>({activate({register}) {
+    register('x',()=>3);
+    register('slow',()=>wait);
+  }}));
+  const slow = rt.call('a','slow');
+  rt.stopAll();
+  finish();
+  await assert.rejects(slow);
+  await rt.activate('a',()=>({activate({register}) { register('x',()=>4); }}));
+  assert.equal(await rt.call('a','x'),4);
+});
+
+test('workspace policy persists per Vault and only accepts declarative local extensions', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'cde-ext-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const host = (vault='one')=>createPluginHost(path.join(root,vault),path.join,()=>{});
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT,'examples','brief.cde.json'),'utf8'));
+  const {id} = pkg;
+  const a = host();
+  for (const bad of [{id:'editor'}, {id:'local.__proto__'}, {script:'run'}, {permissions:['files']},
+    {format:2},{page:'x'.repeat(8001)},{settings:[...pkg.settings,pkg.settings[0]]}]) {
+    assert.throws(()=>validatePackage({...pkg,...bad}));
+  }
+  const install = {action:'install',id,package:pkg};
+  a.update(install);
+  assert.throws(()=>a.update(install));
+  const save = {action:'save',id,values:{reader:'A',question:'B',goal:'C'}};
+  assert.throws(()=>a.update({...save,values:{...save.values,other:'D'}}));
+  a.update(save);
+  a.update({action:'toggle',id,enabled:false});
+  assert.throws(()=>a.update(save));
+  for (const p of catalog) a.update({action:'toggle',id:p.id,enabled:false});
+  assert.equal(host().enabled('profile'),false);
+  assert.equal(host('two').enabled('profile'),true);
+  assert.deepEqual(host('two').snapshot().packages,[]);
+  assert.deepEqual(host().snapshot().storage[id],save.values);
+  a.update({action:'remove',id});
+  assert.deepEqual(host().snapshot().storage,{});
+  assert.deepEqual(host().snapshot().packages,[]);
+  fs.writeFileSync(path.join(root,'one','extensions.json'),'{');
+  assert.equal(host().snapshot().damaged,true);
+  assert.equal(host().enabled('ai'),false);
+  host().update({action:'recover'});
+  assert.equal(host().enabled('ai'),true);
+  assert.equal(fs.readdirSync(path.join(root,'one')).filter(n=>n.endsWith('.bak')).length,1);
+});
+
+test('assistant refuses saved analytics references and explicit report queries after revocation', async () => {
+  const runtime = createRuntime();
+  const noop = () => {};
+  const running = new Map();
+  let calls = 0;
+  await runtime.activate('ai',()=>import('../public/assistant-plugin.js'),{
+    running, chats:new Map(), state:{}, clear:noop, updateChatBar:noop, renderQueue:noop,
+    persistChat:noop, flushPendingSave:noop, enabled:id=>id==='ai', canReview:()=>false,
+    reviewService:()=>{calls++;},
+  });
+  const chat = {id:'test',turns:[]};
+  await runtime.call('ai','send',chat,{prompt:'总结',refs:[{type:'analytics',text:'old data'}]});
+  assert.match(chat.turns[0].notice,/复盘已停用/);
+  await runtime.call('ai','send',chat,{prompt:'@公众号 统计',refs:[]});
+  assert.match(chat.turns[1].notice,/启用公众号复盘/);
+  assert.equal(calls,0);
+  assert.equal(running.size,0);
+  runtime.stopAll();
 });

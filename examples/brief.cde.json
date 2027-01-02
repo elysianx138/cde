@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "id": "local.brief",
+  "name": "选题简报",
+  "description": "为下一篇文章整理读者、问题和写作目标",
+  "command": "打开选题简报",
+  "page": "写给 {{reader}}\n\n希望解决的问题\n{{question}}\n\n读完后，读者可以\n{{goal}}",
+  "settings": [
+    {"key":"reader","label":"目标读者","value":"第一次写公众号的作者"},
+    {"key":"question","label":"问题","value":"如何确定第一篇文章的选题？"},
+    {"key":"goal","label":"目标","value":"列出三个来自真实提问的选题"}
+  ]
+}

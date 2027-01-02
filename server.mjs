@@ -1,3 +1,6 @@
+import { readProfiles } from './style-plugin.mjs';
+import { createPluginHost } from './plugin-host.mjs';
+import { owners } from './public/plugin-catalog.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
@@ -22,7 +25,7 @@ import {
   classifyAgentError,
   createAgentStreamParser,
   discoverLocalAgents,
-  killProcessTree,
+  killProcessTree, disconnectCodex,
   launchAgentLoginTerminal,
   listAgentModels,
   readCodexLimits, runCodex, steerCodex,
@@ -206,7 +209,7 @@ async function probeUrl(url, timeoutMs = 900) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { method: 'GET', signal: controller.signal });
-    return { online: resp.status < 500, status: resp.status };
+    return { online: resp.ok, status: resp.status };
   } catch {
     return { online: false, status: 0 };
   } finally {
@@ -223,6 +226,37 @@ function probeBinary(cmd) {
   });
 }
 
+let version = 0;
+const pendingPolicy = new Map();
+process.on('message', msg => {
+  if (msg?.type === 'plugin-ack') pendingPolicy.get(msg.version)?.();
+});
+function notifyDesktop(disabled) {
+  if (!process.connected) return;
+  const seq = ++version;
+  return new Promise((resolve,reject) => {
+    const timer = setTimeout(() => {
+      pendingPolicy.delete(seq);
+      reject(Error('桌面未确认插件设置，请重新加载'));
+    }, 4000);
+    pendingPolicy.set(seq, () => {
+      clearTimeout(timer);
+      pendingPolicy.delete(seq);
+      resolve();
+    });
+    process.send({type:'plugin-policy', version:seq, disabled});
+  });
+}
+const agentStops = new Set();
+const pluginsHost = createPluginHost(CHAT_DIR, safeJoin, (id, enabled, disabled) => {
+  if (id === 'ai' && !enabled) {
+    for (const stop of agentStops) stop();
+    disconnectCodex();
+  }
+  return notifyDesktop(disabled);
+});
+await notifyDesktop(pluginsHost.snapshot().disabled);
+
 async function loadPlugins() {
   if (!fs.existsSync(PLUGINS_DIR)) return [];
   const files = fs.readdirSync(PLUGINS_DIR).filter((f) => f.endsWith('.json')).sort();
@@ -231,6 +265,7 @@ async function loadPlugins() {
     try {
       const raw = fs.readFileSync(path.join(PLUGINS_DIR, file), 'utf8');
       const plugin = JSON.parse(raw);
+      if (!pluginsHost.enabled(owners.get(plugin.id))) continue;
       let status = 'configured';
       let online = false;
 
@@ -554,29 +589,7 @@ function readKitchenSinkFixture() {
 }
 
 function listStyleProfiles() {
-  const profiles = [];
-  const localGuide = path.join(WORKSPACE_ROOT, '文章接手文档.md');
-  if (fs.existsSync(localGuide)) {
-    profiles.push({
-      id: 'editorial-guide',
-      name: '默认专栏规范（文章接手文档.md）',
-      path: '文章接手文档.md',
-      preview: fs.readFileSync(localGuide, 'utf8').slice(0, 600),
-    });
-  }
-  const profilesDir = path.join(WORKSPACE_ROOT, 'profiles');
-  if (fs.existsSync(profilesDir)) {
-    for (const file of fs.readdirSync(profilesDir).filter((f) => f.endsWith('.md'))) {
-      const full = path.join(profilesDir, file);
-      profiles.push({
-        id: path.basename(file, '.md'),
-        name: file,
-        path: `profiles/${file}`,
-        preview: fs.readFileSync(full, 'utf8').slice(0, 600),
-      });
-    }
-  }
-  return profiles;
+  return pluginsHost.enabled('style') ? readProfiles(WORKSPACE_ROOT, safeJoin) : [];
 }
 
 function sanitizeSlug(raw) {
@@ -673,6 +686,22 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, name: 'CDE', version: APP_VERSION, indexReady, workspaceRoot: WORKSPACE_ROOT });
     }
 
+    if ((!pluginsHost.enabled('publish') && /^\/api\/protocols(?:\/|$)/.test(pathname)) ||
+        (!pluginsHost.enabled('ai') && /^\/api\/(?:agents?|chat-files|chats)(?:\/|$)/.test(pathname))) {
+      return sendJson(res,403,{error:'插件已停用'});
+    }
+    if (pathname === '/api/extensions') {
+      const origin = req.headers.origin;
+      if (req.headers['x-cde-workspace'] !== '1' || (origin && origin !== 'http://' + req.headers.host) ||
+          (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+        return sendJson(res,403,{error:'请求来源不受信任'});
+      }
+      if (req.method === 'PUT') {
+        try { await pluginsHost.update(JSON.parse(await readBody(req))); }
+        catch (err) { return sendJson(res,400,{error:err.message}); }
+      }
+      return sendJson(res,200,pluginsHost.snapshot());
+    }
     if (req.method === 'GET' && pathname === '/api/plugins') {
       const plugins = await loadPlugins();
       return sendJson(res, 200, { plugins });
@@ -1191,7 +1220,13 @@ const server = http.createServer(async (req, res) => {
         stop();
         res.end();
       }, 120000);
-      res.on('close', () => { if (!res.writableEnded) stop(); });
+      const cancel = () => { stop(); res.end(); };
+      agentStops.add(cancel);
+      res.on('close', () => {
+        agentStops.delete(cancel);
+        if (!res.writableEnded) stop();
+      });
+      if (!pluginsHost.enabled('ai')) return cancel();
       send('start', { agentId });
       try {
         if (!spawned) {
