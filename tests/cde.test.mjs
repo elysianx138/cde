@@ -234,6 +234,26 @@ test('server.mjs, public/*, and desktop/* modules pass syntax check', () => {
   execFileSync(process.execPath, ['--check', path.join(ROOT, 'desktop', 'main.mjs')]);
 });
 
+test('official plugin discovery has unique entries, creator guidance and bundled previews', async () => {
+  const { createCenter } = await import('../public/plugin-center.js');
+  assert.equal(typeof createCenter, 'function');
+  assert.equal(new Set(catalog.map(item=>item.id)).size, catalog.length);
+  assert.ok(catalog.some(item=>item.featured));
+  for (const item of catalog) {
+    assert.ok(!item.id.startsWith('local.'));
+    for (const field of ['name','category','description','guide','access']) {
+      assert.ok(item[field]?.trim(), item.id + ' needs ' + field);
+    }
+    assert.ok(item.features.length > 0);
+    if (item.featured) assert.ok(item.preview);
+    if (!item.preview) continue;
+    assert.match(item.preview,/^[a-z-]+$/);
+    const png = fs.readFileSync(path.join(ROOT,'public','assets','plugins',item.preview+'.png'));
+    assert.equal(png.subarray(1,4).toString(), 'PNG');
+    assert.ok(png.readUInt32BE(16) >= 720 && png.readUInt32BE(20) >= 200);
+  }
+});
+
 test('plugins/*.json satisfy plugin contract', () => {
   const dir = path.join(ROOT, 'plugins');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();

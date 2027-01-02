@@ -2183,10 +2183,29 @@ const renderPlugins = createCenter($('pluginsList'), {
     catch (err) { showToast(err.message); }
   },
   radarOffline:()=>state.pluginsLoaded && !state.plugins.find(p=>p.id==='trendradar')?.online,
-  local:()=>prefs.packages.map(p=>({...p, local:true, category:'本地'})),
+  radarStatus:()=>!state.pluginsLoaded ? '检测中' : state.plugins.find(p=>p.id==='trendradar')?.online ? '已连接' : '未连接',
+  local:()=>prefs.packages.map(p=>({...p, local:true, category:'本地安装'})),
   install: pkg => changePlugin({id:pkg.id, action:'install', package:pkg}),
   remove: p => confirm('移除「'+p.name+'」及其设置？') && changePlugin({id:p.id,action:'remove'}),
-  open: p => p.local ? openLocal(p) : switchView(p.view),
+  refresh:loadPlugins,
+  open(p) {
+    if (p.local) return openLocal(p);
+    if (p.id === 'ai') return openWorkspacePageTab('chat');
+    if (p.id === 'files') {
+      switchView('write');
+      $('view-write').classList.remove('collapsed');
+      $('articleSearch').focus();
+      return;
+    }
+    if (p.id === 'publish') {
+      if (!liveEditor) return showToast('请先启用写作编辑器');
+      switchView('write');
+      if (!state.activeSlug) return showToast('请先选择或新建一篇稿件');
+      return openPublishModal();
+    }
+    switchView(p.view);
+  },
+  configureAi:()=>switchView('agents'),
   toggle:(id,value)=>changePlugin({action:'toggle',id,enabled:value}),
 });
 let pluginRequest = 0;
@@ -3503,7 +3522,6 @@ function bindEvents() {
   renderPreviewControls();
   renderStatusControl();
   $('btnReloadRadar').addEventListener('click', loadPlugins);
-  $('btnRefreshPlugins').addEventListener('click', loadPlugins);
 
   $('btnBrowserNewTab')?.addEventListener('click', () => {
     if (isDesktopMode() && desktopBridge.browserNewTab) {
@@ -3720,6 +3738,7 @@ function bindEvents() {
       else if (!$('folderModalMask').hidden) closeFolderModal();
       else if (!$('newArticleMask').hidden) closeNewArticleModal();
       else if (!$('paletteMask').hidden) closePalette();
+      else if (state.view === 'plugins') renderPlugins.back();
       return;
     }
     const modalOpen = !$('updateMask').hidden || !$('publishMask').hidden || !$('folderModalMask').hidden || !$('newArticleMask').hidden || !$('paletteMask').hidden;
