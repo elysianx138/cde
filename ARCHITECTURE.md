@@ -25,7 +25,7 @@
 └───────────────────────────────────────────────────────────────────────────┘
           │  Optional external engines (never forked or hard-merged)
           ▼
-   TrendRadar (:8080) · doocs/md (:8800) · doocs/cose (ext) · c7s (:8810)
+   TrendRadar (:8080) · doocs/md (:8800) · doocs/cose (ext)
 ```
 
 ---
@@ -54,6 +54,8 @@
 > Every desktop subsystem splits pure logic (`*-core.mjs`, tested directly under Node in `tests/cde.test.mjs`) from Electron runtime bindings (`*.mjs`).
 
 - `desktop/main.mjs` — Bootstraps mascot splash immediately, spawns bundled `server.mjs`, validates trusted IPC senders, manages Vault switching, menus, and clean shutdown.
+- `editor-bundle/build-c7s.mjs` packages the external c7s web dashboard with `editor-bundle/src/c7s-source.js` as `public/vendor/review.js` with `editor-bundle/src/review.css` and `editor-bundle/src/review-actions.js`. Rebuild with `node editor-bundle/build-c7s.mjs <c7s checkout>`. The scoped view hands selected metrics to chat. `public/review-query.js` implements read-only agent queries. `desktop/wechat-report.mjs` combines batch stats with the c7s parsers in `desktop/wechat-parsers.mjs`.
+- `desktop/analytics.mjs` and `desktop/analytics-core.mjs` — native WeChat batch reports registered via `plugins/analytics-native.json`. Trusted IPC reads the last workspace snapshot in Electron userData. Explicit @公众号 messages attach metrics to the selected agent.
 - `desktop/preload.cjs` — Minimal `contextBridge` API (`window.cdeDesktop`) exposing publisher, browser, updater, and workspace chooser.
 - `desktop/publisher-core.mjs` & `desktop/publisher.mjs` — 9-platform native publishing engine sharing `persist:cde-platforms`, loopback/scheme guards (`isLoopbackHostname`, `isSafePlatformNavUrl`), and segmented OS clipboard image pasting.
 - `desktop/browser-core.mjs` & `desktop/browser.mjs` — Multi-tab `WebContentsView` embedded browser sharing `persist:cde-platforms`, iframe/redirect navigation guards, and 9-platform Launchpad.

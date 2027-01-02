@@ -3449,3 +3449,5 @@ body.resizing * {
   .ledger-row { grid-template-columns: 38px minmax(0, 1fr) 64px; }
   .ledger-row .hide-sm { display: none; }
 }
+
+#view-review { padding: 0; overflow: auto; }

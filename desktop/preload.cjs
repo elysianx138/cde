@@ -14,6 +14,8 @@ function subscribe(channel, listener) {
 contextBridge.exposeInMainWorld('cdeDesktop', Object.freeze({
   isDesktop: true,
   chooseWorkspace: () => ipcRenderer.invoke('cde:workspace:choose'),
+  reviewMetadata: change => ipcRenderer.invoke('cde:analytics:metadata', change),
+  wechatReport: (refresh = false) => ipcRenderer.invoke('cde:analytics:wechat', refresh),
   checkPlatforms: (platformIds) => ipcRenderer.invoke('cde:publish:check', platformIds),
   openPlatform: (platformId) => ipcRenderer.invoke('cde:publish:open', platformId),
   publishMany: (tasks) => ipcRenderer.invoke('cde:publish:run', tasks),

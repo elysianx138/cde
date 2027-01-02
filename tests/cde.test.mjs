@@ -1880,3 +1880,108 @@ test('Doc-Drift Gate: HANDOFF.md stays compact with SBAR schema and all referenc
     }
   }
 });
+
+import { collectReport } from '../desktop/analytics-core.mjs';
+
+test('WeChat batch reports follow offsets and preserve identity, zero and unavailable metrics', async () => {
+  const calls = [];
+  const report = await collectReport(async params => {
+    const index = calls.push([params.get('publish_list_type'), params.get('offset')]) - 1;
+    const values = { msgid: ['42_1', '42_2', '42'][index], title: '同名',
+      finish_read_rate: index ? 2500 : 0, read_user: index + 1, share_user: 0 };
+    const fields = Object.entries(values).map(([key, value]) => ({ key, value }));
+    return { body: { tables: [{ lines: [{ fields }], next_offset: index ? 0 : 10 }] } };
+  }, 0, async () => {});
+  assert.deepEqual(calls, [['0', '0'], ['0', '10'], ['1', '0']]);
+  assert.deepEqual(report.rows.map(r => [r.id, r.completion]), [['42', 0], ['42_2', 0.25]]);
+  assert.equal(report.readers, 3);
+  assert.equal(report.shares, 0);
+  assert.equal(report.follows, null);
+});
+
+test('WeChat failures reject the sync instead of producing an empty successful report', async () => {
+  for (const ret of [200003, 200013]) {
+    await assert.rejects(collectReport(async () => ({ base_resp: { ret } })), /登录|频率/);
+  }
+  await assert.rejects(collectReport(async () => ({})), /统计响应/);
+});
+
+import { collectWechat } from '../desktop/wechat-report.mjs';
+import { parseQuery, queryReport } from '../public/review-query.js';
+
+test('desktop review joins WeChat rows by id, strips session parameters and keeps cross-day history', async () => {
+  const now = Date.parse('2026-12-30T12:00:00Z');
+  const get = async (endpoint, params) => {
+    if (endpoint === '/misc/appmsganalysis') {
+      const fields = Object.entries({ msgid:'42_1', title:'文章', ref_date:'2026-12-28', read_user:50, finish_read_rate:35 })
+        .map(([key,value]) => ({key,value}));
+      return { tables:[{lines:[{fields}]}] };
+    }
+    if (endpoint === '/cgi-bin/appmsgpublish') {
+      const appmsgex = [{ title:'文章', appmsgid:42, create_time:now/1000, like_num:9,
+        link:'https://mp.weixin.qq.com/s/demo?token=123' }];
+      return { publish_page:{ total_count:1, publish_list:[{publish_info:{appmsgex}}] } };
+    }
+    if (endpoint === '/misc/useranalysis') return params.has('action') ? { genders:[{name:'男',count:10}] }
+      : { list:[{cumulate_user:123,netgain_user:4}] };
+    return { summary:{income:1345,exposure_count:2595} };
+  };
+  const first = await collectWechat(get, null, now, async()=>{});
+  assert.equal(first.rows.length, 1);
+  assert.equal(first.rows[0].likes, 9);
+  assert.equal(first.rows[0].completion, 0.35);
+  assert.equal(first.rows[0].url, 'https://mp.weixin.qq.com/s/demo');
+  assert.equal(first.db.revenueByPlatform.wechat.total30d, 13.45);
+  assert.equal(first.db.audienceByPlatform.wechat.totalFollowers, 123);
+  const second = await collectWechat(get, first, now+86400000, async()=>{});
+  assert.equal(second.db.snapshots.length, 2);
+  const sameDay = await collectWechat(get, second, now+86401000, async()=>{});
+  assert.equal(sameDay.db.snapshots.length, 2);
+});
+
+test('WeChat snapshots and AI queries distinguish absent counters from explicit zero', async () => {
+  const now = Date.parse('2026-12-30T12:00:00Z');
+  const article = (id, stats = {}) => ({ appmsgid:id, title:'文章 ' + id, create_time:now / 1000, ...stats });
+  const get = async (endpoint, params) => {
+    if (endpoint === '/misc/appmsganalysis') {
+      const fields = Object.entries({msgid:'43', title:'文章 43', ref_date:'2026-12-30', read_user:0})
+        .map(([key,value]) => ({key,value}));
+      return {tables:[{lines:[{fields}]}]};
+    }
+    if (endpoint === '/cgi-bin/appmsgpublish') {
+      const appmsgex = [article(41, {read_num:'', stat:{share_num:null}}),
+        article(42, {read_num:'0', share_num:0, like_num:0, comment_num:0}),
+        article(43, {read_num:99, share_num:'7'})];
+      return {publish_page:{total_count:3,publish_list:appmsgex.map(item => ({publish_info:{appmsgex:[item]}}))}};
+    }
+    if (endpoint === '/misc/useranalysis') return params.has('action') ? {genders:[{name:'男', count:1}]}
+      : {list:[{cumulate_user:1}]};
+    return {summary:{income:1}};
+  };
+  const previous = {rows:[{id:'41',readers:0,shares:0,likes:0,comments:0}]};
+  const result = await collectWechat(get, previous, now, async () => {});
+  const keys = ['readers','shares','likes','comments'];
+  const row = id => result.rows.find(item => item.id === id);
+  assert.deepEqual(keys.map(key => row('41')[key]), [null,null,null,null]);
+  assert.deepEqual(keys.map(key => row('42')[key]), [0,0,0,0]);
+  assert.deepEqual([row('43').readers,row('43').shares], [0,7]);
+  assert.deepEqual(result.db.snapshots.find(item => item.platformArticleId === '41').metrics,
+    {views:null,likes:null,comments:null,shares:null,followers:null,completionRate:null});
+  assert.equal(result.partial, true);
+  const query = keyword => JSON.parse(queryReport(result, {range:'all',keyword}, true, now));
+  assert.equal(query('41').readers, null);
+  assert.equal(query('42').readers, 0);
+  assert.deepEqual(query('41').rows[0].slice(2), [null,null,null,null,null,null]);
+});
+
+test('agent reports enforce scoped queries and privacy, and never pass the underlying session or raw records', () => {
+  const query = parseQuery('<cde-report>7d|写作</cde-report>');
+  assert.equal(parseQuery('example <cde-report>all</cde-report>'), null);
+  assert.equal(parseQuery('<cde-report>sync</cde-report>'), null);
+  const report = { account:'private', db:{audienceByPlatform:{wechat:{totalFollowers:200}}},
+    rows:[{date:'2026-12-28',title:'写作',readers:100,completion:0.6,url:'private'},
+      {date:'2026-12-01',title:'写作',readers:400},{date:'2026-12-28',title:'其他',readers:20}] };
+  const result = queryReport(report, query, true, Date.parse('2026-12-30T12:00:00Z'));
+  assert.equal(JSON.parse(result).readers, 100);
+  assert.doesNotMatch(result, /private|followers|其他/);
+});
